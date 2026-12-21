@@ -1,0 +1,60 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# Example consumer module for rules_matlab.
+#
+# A standalone Bazel module that depends on rules_matlab via a local_path_override,
+# so it shows exactly what a real consumer writes: depend on the module, configure a
+# MATLAB toolchain through the extension, and register it. Run from this directory:
+#
+#     bazel run //:hello
+#
+module(name = "rules_matlab_examples")
+
+bazel_dep(name = "rules_matlab", version = "0.0.0")
+local_path_override(
+    module_name = "rules_matlab",
+    path = "..",
+)
+
+bazel_dep(name = "platforms", version = "1.0.0")
+
+# `rules_cc` is here because `//codegen` compiles the generated code: a `cc_library`
+# over the captured sources and a `cc_binary` over the example `main()` that code
+# generation reported separately. No MATLAB and no license in that half of the build.
+#
+# NO C++ TOOLCHAIN IS REGISTERED. `rules_cc` auto-detects the host compiler (MSVC on
+# Windows, gcc/clang elsewhere), and the compiler is the consumer's choice. So every
+# non-`manual` MATLAB target here runs with no compiler installed — including natively on
+# Windows against a Linux MATLAB container — and only the `cc_*` targets need one. The
+# `manual` `simulink_build` targets need one where MATLAB runs.
+#
+# Before taking the `cc_*` half to remote execution, read `docs/toolchains.md`: an
+# auto-detected host toolchain names its compiler and system headers by ABSOLUTE
+# path, read from the client, and the worker has to match. That is why `platforms.bzl`
+# declares a generic exec platform alongside the MATLAB one, and why every remote
+# config here must be driven from a Linux client — detection on a Windows client
+# yields Windows toolchains only, which no Linux exec platform can satisfy.
+bazel_dep(name = "rules_cc", version = "0.1.1")
+
+# Configure the MATLAB toolchain. This describes the TOOL (the release), not where it
+# runs: the container/RBE image is declared on the exec platform (platforms.bzl).
+#
+# `local_docker_image` is the one image that may live here: a committed, per-release
+# default for LOCAL-DOCKER dev mode (the launcher's `docker run`). It must be
+# digest-pinned and is ignored on the container/RBE path. Override it per-machine with
+# --repo_env=MATLAB_LOCAL_DOCKER_IMAGE — the only place an un-pushed local image id
+# can go; see user.example.bazelrc. Commented out here because this example ships no
+# published image.
+#
+# The license token is not set here either; its value never enters the build graph.
+# For local-docker dev, point MATLAB_LOCAL_DOCKER_ENV_FILE at a gitignored env-file
+# from a gitignored user.bazelrc (see user.example.bazelrc). Otherwise a secret store
+# injects MLM_LICENSE_TOKEN into the worker.
+matlab = use_extension("@rules_matlab//matlab:extensions.bzl", "matlab")
+matlab.toolchain(
+    release = "R2026a",
+    # local_docker_image = "docker.io/mathworks/matlab@sha256:<r2026a-digest>",
+)
+use_repo(matlab, "matlab_toolchains")
+
+register_toolchains("@matlab_toolchains//:all")

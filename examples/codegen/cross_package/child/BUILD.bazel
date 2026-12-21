@@ -1,0 +1,29 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_matlab//matlab:defs.bzl", "simulink_build", "simulink_codegen")
+
+# A referenced model in a package of its own, linking to `Scale` in `../lib`. Naming the
+# library by its label is all it takes: the rule adds `lib/` to the MATLAB path.
+exports_files(
+    ["cross_child.slx"],
+    visibility = ["//codegen/cross_package:__pkg__"],
+)
+
+simulink_codegen(
+    name = "cross_child_code",
+    srcs = ["//codegen/cross_package/lib:cross_lib.slx"],
+    code_target = "model_reference",
+    model = "cross_child.slx",
+    visibility = ["//codegen/cross_package:__pkg__"],
+)
+
+# `manual` for the reason given in `../../modelref/BUILD.bazel`: a simulation target
+# needs a C compiler where MATLAB runs.
+#
+#     bazel build //codegen/cross_package/child:cross_child_simtarget
+simulink_build(
+    name = "cross_child_simtarget",
+    srcs = ["//codegen/cross_package/lib:cross_lib.slx"],
+    model = "cross_child.slx",
+    tags = ["manual"],
+)

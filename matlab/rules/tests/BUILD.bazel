@@ -1,0 +1,44 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# Unit tests for the load-time Starlark in //matlab/rules. They assert on pure functions,
+# so they need no MATLAB, no license and no C++ toolchain, and unlike the MATLAB tests in
+# //examples they are NOT tagged `manual` — any `bazel test //...` runs them.
+#
+#     bazel test //matlab/rules/tests:all
+
+load(":advisor_tests.bzl", "advisor_test_suite")
+load(":codegen_facts_tests.bzl", "codegen_facts_test_suite")
+load(":codegen_macro_tests.bzl", "codegen_macro_test_suite")
+load(":deps_tests.bzl", "deps_test_suite")
+load(":facts_gate_tests.bzl", "facts_gate_test_suite")
+load(":facts_name_tests.bzl", "facts_name_test_suite")
+load(":location_tests.bzl", "location_test_suite")
+load(":model_path_tests.bzl", "model_path_test_suite")
+load(":runfiles_tests.bzl", "runfiles_test_suite")
+load(":setup_tests.bzl", "setup_test_suite")
+load(":simbuild_tests.bzl", "simbuild_test_suite")
+load(":toolchain_tests.bzl", "toolchain_test_suite")
+
+advisor_test_suite(name = "advisor_tests")
+
+codegen_facts_test_suite(name = "codegen_facts_tests")
+
+codegen_macro_test_suite(name = "codegen_macro_tests")
+
+deps_test_suite(name = "deps_tests")
+
+facts_gate_test_suite(name = "facts_gate_tests")
+
+facts_name_test_suite(name = "facts_name_tests")
+
+location_test_suite(name = "location_tests")
+
+model_path_test_suite(name = "model_path_tests")
+
+runfiles_test_suite(name = "runfiles_tests")
+
+setup_test_suite(name = "setup_tests")
+
+simbuild_test_suite(name = "simbuild_tests")
+
+toolchain_test_suite(name = "toolchain_tests")

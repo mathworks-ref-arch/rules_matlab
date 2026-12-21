@@ -1,0 +1,17 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# The `matlab_version` constraint SETTING — the stable anchor for MATLAB-version toolchain
+# resolution. The per-release `constraint_value`s are NOT declared here: releases are
+# open-ended, so the `matlab` module extension mints one per configured release in the
+# generated `@matlab_toolchains` repo (@matlab_toolchains//constraints:<release>). A
+# version-gated `matlab_toolchain` names its release value and so resolves ONLY against an
+# exec platform carrying that value, which is how a multi-release build picks R2025a vs
+# R2026a. A constraint can only come from a platform's `constraint_values`, never from
+# `exec_properties`, so running MATLAB actions requires a named exec platform.
+package(default_visibility = ["//visibility:public"])
+
+constraint_setting(
+    name = "matlab_version",
+    # No default, so a platform that says nothing about MATLAB version is incompatible
+    # with a version-gated toolchain rather than matching some default release.
+)

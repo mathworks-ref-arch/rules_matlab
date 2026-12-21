@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 The MathWorks, Inc. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-labelledby="title desc">
+  <title id="title">How rules_matlab fits into a Bazel build</title>
+  <desc id="desc">MATLAB and Simulink targets in a BUILD.bazel file go through Bazel and rules_matlab, which resolves the MATLAB toolchain and checks the cache. On a cache miss, MATLAB runs on a remote executor, in a local container, or on a host install. Generated C and C++ code, test results and Model Advisor results are cached and shared. On a cache hit, no MATLAB launch is needed.</desc>
+  <defs>
+    <style>
+      text { font-family: "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+      .head { font-size: 16px; font-weight: 700; fill: #1b2733; }
+      .label { font-size: 13px; font-weight: 700; fill: #1b2733; }
+      .sub { font-size: 11.5px; fill: #5a6b7b; }
+      .code { font-family: Consolas, Menlo, "DejaVu Sans Mono", monospace; font-size: 12.5px; fill: #1b2733; }
+    </style>
+    <linearGradient id="gPanel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#eef3f7"/>
+    </linearGradient>
+    <linearGradient id="gBlue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0a8ec4"/><stop offset="1" stop-color="#005f87"/>
+    </linearGradient>
+    <linearGradient id="gGoodSoft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e9f6ee"/><stop offset="1" stop-color="#d6efe0"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#123049" flood-opacity="0.18"/>
+    </filter>
+    <filter id="softStrong" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#0a3a55" flood-opacity="0.28"/>
+    </filter>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L9,4 L0,8 Z" fill="#0076a8"/>
+    </marker>
+    <marker id="arrowAccent" markerWidth="12" markerHeight="12" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L9,4 L0,8 Z" fill="#e97132"/>
+    </marker>
+    <marker id="arrowGreen" markerWidth="12" markerHeight="12" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L9,4 L0,8 Z" fill="#2e8b57"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="440" rx="12" fill="#ffffff"/>
+
+  <!-- Column 1: what the user writes -->
+  <g filter="url(#soft)"><rect x="20" y="30" width="260" height="240" rx="12" fill="url(#gPanel)" stroke="#c4d0da"/></g>
+  <text class="head" x="150" y="58" text-anchor="middle">Your BUILD.bazel</text>
+  <rect x="40" y="76" width="220" height="30" rx="7" fill="#ffffff" stroke="#c4d0da"/>
+  <text class="code" x="150" y="96" text-anchor="middle">simulink_codegen</text>
+  <rect x="40" y="114" width="220" height="30" rx="7" fill="#ffffff" stroke="#c4d0da"/>
+  <text class="code" x="150" y="134" text-anchor="middle">simulink_build</text>
+  <rect x="40" y="152" width="220" height="30" rx="7" fill="#ffffff" stroke="#c4d0da"/>
+  <text class="code" x="150" y="172" text-anchor="middle">simulink_test</text>
+  <rect x="40" y="190" width="220" height="30" rx="7" fill="#ffffff" stroke="#c4d0da"/>
+  <text class="code" x="150" y="210" text-anchor="middle">simulink_modeladvisor_test</text>
+  <rect x="40" y="228" width="220" height="30" rx="7" fill="#ffffff" stroke="#c4d0da"/>
+  <text class="code" x="150" y="248" text-anchor="middle">matlab_build · matlab_test</text>
+
+  <!-- Column 2: Bazel and this module -->
+  <g filter="url(#softStrong)"><rect x="350" y="30" width="260" height="240" rx="13" fill="url(#gBlue)"/></g>
+  <text class="head" x="480" y="58" text-anchor="middle" style="fill:#ffffff">Bazel + rules_matlab</text>
+  <rect x="370" y="76" width="220" height="52" rx="8" fill="#ffffff"/>
+  <text class="label" x="480" y="98" text-anchor="middle" style="fill:#005f87">MATLAB toolchain</text>
+  <text class="sub" x="480" y="116" text-anchor="middle">the release you pin, e.g. R2026a</text>
+  <rect x="370" y="138" width="220" height="52" rx="8" fill="#ffffff"/>
+  <text class="label" x="480" y="160" text-anchor="middle" style="fill:#005f87">Cache check</text>
+  <text class="sub" x="480" y="178" text-anchor="middle">local disk cache or remote cache</text>
+  <rect x="370" y="200" width="220" height="52" rx="8" fill="#ffffff"/>
+  <text class="label" x="480" y="222" text-anchor="middle" style="fill:#005f87">Validation</text>
+  <text class="sub" x="480" y="240" text-anchor="middle">a stale file list fails the build</text>
+
+  <!-- Column 3: where MATLAB runs -->
+  <g filter="url(#soft)"><rect x="680" y="30" width="260" height="240" rx="12" fill="url(#gPanel)" stroke="#c4d0da"/></g>
+  <text class="head" x="810" y="58" text-anchor="middle">Where MATLAB runs</text>
+  <rect x="700" y="76" width="220" height="52" rx="8" fill="#ffffff" stroke="#c4d0da"/>
+  <text class="label" x="810" y="98" text-anchor="middle">Remote execution</text>
+  <text class="sub" x="810" y="116" text-anchor="middle">container image, pinned by digest</text>
+  <rect x="700" y="138" width="220" height="52" rx="8" fill="#ffffff" stroke="#c4d0da"/>
+  <text class="label" x="810" y="160" text-anchor="middle">Local container</text>
+  <text class="sub" x="810" y="178" text-anchor="middle">the same image, via docker run</text>
+  <rect x="700" y="200" width="220" height="52" rx="8" fill="#ffffff" stroke="#c4d0da"/>
+  <text class="label" x="810" y="222" text-anchor="middle">Host</text>
+  <text class="sub" x="810" y="240" text-anchor="middle">MATLAB installed on the machine</text>
+
+  <!-- Flow between the columns -->
+  <line x1="282" y1="150" x2="340" y2="150" stroke="#0076a8" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="612" y1="150" x2="670" y2="150" stroke="#e97132" stroke-width="2.5" marker-end="url(#arrowAccent)"/>
+  <text x="644" y="140" text-anchor="middle" font-size="12" font-weight="700" fill="#e97132">miss</text>
+
+  <!-- Outputs -->
+  <g filter="url(#soft)"><rect x="20" y="320" width="920" height="104" rx="12" fill="url(#gGoodSoft)" stroke="#2e8b57"/></g>
+  <text class="head" x="480" y="346" text-anchor="middle" style="fill:#2e8b57">Outputs, cached and shared with every developer and CI</text>
+  <rect x="34" y="360" width="288" height="52" rx="8" fill="#ffffff" stroke="#a9d8bb"/>
+  <text class="label" x="178" y="382" text-anchor="middle" style="fill:#2e8b57">Generated C/C++</text>
+  <text class="sub" x="178" y="400" text-anchor="middle">feeds cc_library, cc_binary</text>
+  <rect x="336" y="360" width="288" height="52" rx="8" fill="#ffffff" stroke="#a9d8bb"/>
+  <text class="label" x="480" y="382" text-anchor="middle" style="fill:#2e8b57">Test results</text>
+  <text class="sub" x="480" y="400" text-anchor="middle">JUnit XML for CI</text>
+  <rect x="638" y="360" width="288" height="52" rx="8" fill="#ffffff" stroke="#a9d8bb"/>
+  <text class="label" x="782" y="382" text-anchor="middle" style="fill:#2e8b57">Model Advisor checks</text>
+  <text class="sub" x="782" y="400" text-anchor="middle">pass or fail as a bazel test</text>
+
+  <line x1="810" y1="272" x2="810" y2="310" stroke="#0076a8" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="480" y1="272" x2="480" y2="310" stroke="#2e8b57" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#arrowGreen)"/>
+  <text x="492" y="297" font-size="12" font-weight="700" fill="#2e8b57">hit: no MATLAB launch</text>
+</svg>

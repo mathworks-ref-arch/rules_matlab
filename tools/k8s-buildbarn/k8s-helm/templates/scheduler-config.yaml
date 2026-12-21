@@ -1,0 +1,86 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+bb-scheduler's configuration. The predeclared platform queues are generated from
+`workers` in values.yaml — one per pool, so adding or removing a pool moves its queue with
+it.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bb-scheduler-config
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+data:
+  scheduler.jsonnet: |
+    // The action environments this scheduler serves, as REv2 Platform messages.
+    //
+    // PROPERTY ORDER IS LOAD-BEARING: Bazel sorts platform properties by name and 'O' precedes
+    // 'c' in ASCII, so OSFamily must come before container-image to match a client's request.
+    local containerPlatform(image) = {
+      properties: [
+        { name: 'OSFamily', value: 'Linux' },
+        { name: 'container-image', value: 'docker://' + image },
+      ],
+    };
+
+    {
+      global: { diagnosticsHttpServer: {
+        httpServers: [{ listenAddresses: [':9980'], authenticationPolicy: { allow: {} } }],
+        enablePrometheus: true,
+        enablePprof: {{ .Values.diagnostics.enablePprof }},
+      } },
+      adminHttpServers: [{ listenAddresses: [':7982'], authenticationPolicy: { allow: {} } }],
+      clientGrpcServers: [{ listenAddresses: [':8982'], authenticationPolicy: { allow: {} } }],
+      workerGrpcServers: [{ listenAddresses: [':8983'], authenticationPolicy: { allow: {} } }],
+      buildQueueStateGrpcServers: [{ listenAddresses: [':8984'], authenticationPolicy: { allow: {} } }],
+      contentAddressableStorage: { grpc: { client: { address: 'bb-storage:8981' } } },
+      maximumMessageSizeBytes: {{ include "farm.maximumMessageSizeBytes" . }},
+      executeAuthorizer: { allow: {} },
+      modifyDrainsAuthorizer: { allow: {} },
+      killOperationsAuthorizer: { allow: {} },
+      synchronizeAuthorizer: { allow: {} },
+      actionRouter: {
+        simple: {
+          platformKeyExtractor: { action: {} },
+          invocationKeyExtractors: [
+            { correlatedInvocationsId: {} },
+            { toolInvocationId: {} },
+          ],
+          // From `execution` in values.yaml, which is also where every worker pod's drain
+          // window comes from — the two are one number.
+          initialSizeClassAnalyzer: {
+            defaultExecutionTimeout: '{{ .Values.execution.defaultTimeoutSeconds }}s',
+            maximumExecutionTimeout: '{{ .Values.execution.maximumTimeoutSeconds }}s',
+          },
+        },
+      },
+      // PREDECLARED QUEUES ARE WHAT MAKE SCALE-TO-ZERO WORK. Without them an idle fleet cannot
+      // come back from zero: a platform queue is otherwise created only when a WORKER first
+      // synchronizes, and an Execute request naming a platform with no queue is refused
+      // outright, instantly rather than on a timeout:
+      //
+      //   FAILED_PRECONDITION: No workers exist for instance name prefix "" platform
+      //   {"properties":[{"name":"OSFamily",...}]}
+      //
+      // With a queue predeclared, actions QUEUE instead: the scheduler's task counters
+      // increment, Prometheus exports them, bb-autoscaler sees demand, and the workers it starts
+      // find the actions still waiting.
+      //
+      // sizeClasses: [0] matches the size class the autoscaler's node groups use. A lone size
+      // class is the one case allowed to be zero; a list of several must be all-positive.
+      //
+      // NEVER PREDECLARE A QUEUE NO WORKER CAN EVER SERVE — that converts a fast, clear failure
+      // into an indefinite hang. This list is generated from the `workers` map, so deleting a
+      // pool from values.yaml removes its queue too.
+      predeclaredPlatformQueues: [
+{{- range $family, $spec := .Values.workers }}
+        // {{ $family }}
+        { instanceNamePrefix: '', platform: containerPlatform('{{ include "farm.workerImage" (dict "root" $ "family" $family "spec" $spec) }}'), sizeClasses: [0] },
+{{- end }}
+      ],
+      // Still meaningful, but only for queues NOT predeclared above — a worker advertising
+      // some other platform (a re-pinned digest, an extra exec property) creates one on
+      // demand, and this reaps it once that worker goes away.
+      platformQueueWithNoWorkersTimeout: '900s',
+    }

@@ -1,0 +1,7 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# Local Buildbarn namespace for the Minikube remote-execution smoke test.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: __NAMESPACE__

@@ -1,0 +1,134 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load(
+    "@rules_matlab//matlab:defs.bzl",
+    "matlab_test",
+    "simulink_modeladvisor_test",
+    "simulink_test",
+)
+
+# Run a Simulink Test (.mldatx) as a Bazel test.
+#
+# `bazel test //test:counter_test` stages the launcher + runner + .mldatx (and
+# its `data`) as runfiles, resolves them at wrapper runtime, and execs the
+# launcher with `run_simulink_test('<file>')`. The real Test Manager runs inside
+# the pinned MATLAB image (container/RBE, or local-docker dev mode).
+simulink_test(
+    name = "counter_test",
+    # The model + supporting data the .mldatx references (hand-declared).
+    data = ["counter.slx"],
+    test = "counter_test.mldatx",
+)
+
+# Negative path: a failing Test-Manager case propagates to a red Bazel test.
+# Tagged `manual` so it never runs in `bazel test //test/...` (it is meant to
+# fail); invoke it explicitly to see the failure plumbing.
+simulink_test(
+    name = "counter_fail_test",
+    data = ["counter.slx"],
+    tags = ["manual"],
+    test = "counter_fail_test.mldatx",
+)
+
+# Run configurable Model Advisor checks on a model as a Bazel test.
+# `check_ids` selects which checks run; the IDs are baked into the MATLAB call as
+# a cell array, while the model path is resolved from runfiles at runtime. The
+# gate is red ONLY on a hard check failure — warnings are reported but do not
+# fail the test, and checks that do not apply count as skipped.
+simulink_modeladvisor_test(
+    name = "counter_advisor",
+    # Model Advisor's first run in a fresh container pays a one-time "Updating
+    # Model Advisor cache" cost on top of MATLAB + docker startup, exceeding the
+    # default `moderate` (300s) timeout. `long` (900s) gives it headroom.
+    timeout = "long",
+    check_ids = [
+        "mathworks.jmaab.jc_0201",  # Usable characters for Simulink block names
+        "mathworks.jmaab.jc_0247",  # Length restrictions for subsystem names
+    ],
+    test = "counter.slx",
+)
+
+# Run EVERY available check by leaving check_ids empty: the runner enumerates the
+# model's full check list (Simulink.ModelAdvisor/getCheckAll) and runs them all.
+# On a normal model most checks do not apply (they count as skipped) and some
+# raise warnings — neither fails the gate, so this stays green as a broad "no
+# hard errors" sweep. It runs hundreds of checks, so it is `manual` (kept out of
+# `bazel test //test/...`) and `eternal` to allow for the runtime; invoke it
+# explicitly: `bazel test //test:counter_advisor_all`.
+simulink_modeladvisor_test(
+    name = "counter_advisor_all",
+    timeout = "eternal",
+    check_ids = [],  # empty => run all available checks
+    tags = ["manual"],
+    test = "counter.slx",
+)
+
+# Warning-reporting path: counter_fail.slx trips the core "check optimization
+# settings" check, which returns a Warning. A warning is REPORTED but does NOT fail
+# the gate (only a hard failure does), so this target is GREEN. (The red-on-finding
+# plumbing is covered by //test:counter_fail_test.)
+#
+# PREFER A CORE `mathworks.design.*` CHECK TO A JMAAB ID. The JMAAB check set varies
+# between installs, and passing an ID the resolved MATLAB lacks makes ModelAdvisor.run
+# error on an "invalid Check ID". The core design checks ship in every Simulink Check
+# install.
+#
+# `observed` is what makes the green mean something: a check that STOPS producing the
+# warning is counted as skipped, and skipped is green, so without the committed report
+# this target passes whether it found the warning or found nothing. The report records
+# `status: warning` for the one check; a run that no longer sees it goes red naming it.
+#
+# Refresh it with a copy, never a hand edit: `bazel run //test:counter_advisor_warns`
+# writes the same file to
+# `bazel-testlogs/test/counter_advisor_warns/test.outputs/`.
+simulink_modeladvisor_test(
+    name = "counter_advisor_warns",
+    timeout = "long",
+    check_ids = [
+        "mathworks.design.OptimizationSettings",  # Optimization settings -> Warning
+    ],
+    observed = "counter_advisor_warns_observed.json",
+    test = "counter_fail.slx",
+)
+
+# The MATLAB half of `matlab_deps`, covered without a model, a `.mldatx` or a code
+# generation.
+#
+#     bazel test //test:matlab_deps_selftest
+#
+# FOUR FILES, one entry point per MODE — `model_deps.m` analyses a model,
+# `simulink_test_deps.m` reads a Simulink Test file, `advisor_deps.m` runs the Model
+# Advisor — plus the `depsCommon.m` they share (Starlark label construction and string
+# escaping, LF line endings, the `depth` header lines, and which of an analysis's
+# answers are build ARTIFACTS rather than sources). None of it is callable from outside
+# its own file, so the assertions live in the files and this target runs them.
+#
+# ONE TARGET FOR ALL FOUR. MATLAB startup is the whole cost, and every entry point's
+# selftest calls `depsCommon` anyway. A failure still names its file, in the error
+# identifier and in the `... selftest passed` lines that stop appearing. `depsCommon`
+# runs FIRST so a break in the shared machinery is reported as one.
+#
+# `--selftest` returns before anything could open a project, so this runs with no
+# model, no project, no Simulink and no Simulink Test license. It is NOT tagged
+# `manual`: it is the cheapest MATLAB test in the tree.
+#
+# The files are located by searching the runfiles rather than by a hardcoded path,
+# which would depend on the module's repository name. One search suffices: the rule
+# stages all four from one directory.
+matlab_test(
+    name = "matlab_deps_selftest",
+    data = [
+        "@rules_matlab//matlab/private/matlab_runner:advisor_deps.m",
+        "@rules_matlab//matlab/private/matlab_runner:depsCommon.m",
+        "@rules_matlab//matlab/private/matlab_runner:model_deps.m",
+        "@rules_matlab//matlab/private/matlab_runner:simulink_test_deps.m",
+    ],
+    statement = "r = getenv('TEST_SRCDIR'); if isempty(r), r = pwd; end; " +
+                "f = dir(fullfile(r, '**', 'depsCommon.m')); " +
+                "assert(~isempty(f), 'depsCommon.m was not staged in runfiles'); " +
+                "addpath(f(1).folder); " +
+                "depsCommon.selfTest(); " +
+                "model_deps('--selftest'); " +
+                "simulink_test_deps('--selftest'); " +
+                "advisor_deps('--selftest')",
+)

@@ -1,0 +1,126 @@
+# Copyright 2026 The MathWorks, Inc.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bb-worker-config
+  namespace: __NAMESPACE__
+data:
+  worker.jsonnet: |
+    {
+      global: {
+        diagnosticsHttpServer: {
+          httpServers: [{ listenAddresses: [':9980'], authenticationPolicy: { allow: {} } }],
+          enablePrometheus: true,
+        },
+        setUmask: { umask: 0 },
+      },
+      blobstore: {
+        contentAddressableStorage: { grpc: { client: { address: 'bb-storage:8981' } } },
+        actionCache: { grpc: { client: { address: 'bb-storage:8981' } } },
+      },
+      maximumMessageSizeBytes: 16 * 1024 * 1024,
+      scheduler: { address: 'bb-scheduler:8983' },
+      buildDirectories: [{
+        native: {
+          buildDirectoryPath: '/worker/build',
+          cacheDirectoryPath: '/worker/cache',
+          maximumCacheFileCount: 10000,
+          maximumCacheSizeBytes: 1024 * 1024 * 1024,
+          cacheReplacementPolicy: 'LEAST_RECENTLY_USED',
+        },
+        runners: [{
+          endpoint: { address: 'unix:///worker/runner' },
+          concurrency: 1,
+          platform: {
+            properties: [
+              { name: 'OSFamily', value: 'Linux' },
+              { name: 'container-image', value: 'docker://__MATLAB_PLATFORM_IMAGE__' },
+            ],
+          },
+          workerId: { datacenter: 'minikube', pod: '__WORKER_POD__' },
+        }],
+      }],
+      inputDownloadConcurrency: 10,
+      outputUploadConcurrency: 11,
+      directoryCache: {
+        maximumCount: 1000,
+        maximumSizeBytes: 1000 * 1024,
+        cacheReplacementPolicy: 'LEAST_RECENTLY_USED',
+      },
+    }
+  runner.jsonnet: |
+    {
+      global: { diagnosticsHttpServer: {
+        httpServers: [{ listenAddresses: [':9981'], authenticationPolicy: { allow: {} } }],
+        enablePrometheus: true,
+      } },
+      buildDirectoryPath: '/worker/build',
+      grpcServers: [{
+        listenPaths: ['/worker/runner'],
+        authenticationPolicy: { allow: {} },
+      }],
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matlab-worker
+  namespace: __NAMESPACE__
+spec:
+  replicas: __WORKER_REPLICAS__
+  selector: { matchLabels: { app: matlab-worker } }
+  template:
+    metadata: { labels: { app: matlab-worker } }
+    spec:
+      volumes:
+        - { name: bb, emptyDir: {} }
+        - { name: worker-state, emptyDir: {} }
+        - { name: worker-config-template, configMap: { name: bb-worker-config } }
+        - { name: worker-config, emptyDir: {} }
+        - { name: runner-wrapper, configMap: { name: matlab-runner-wrapper, defaultMode: 0555 } }
+        - { name: matlab-license-secret, secret: { secretName: matlab-license } }
+      initContainers:
+        - name: bb-runner-installer
+          image: __BB_RUNNER_INSTALLER_IMAGE__
+          volumeMounts:
+            - { name: bb, mountPath: /bb }
+        - name: render-worker-config
+          image: busybox:1.36.1
+          command:
+            - sh
+            - -ec
+            - |
+              sed "s/__WORKER_POD__/${POD_NAME}/g" /config-template/worker.jsonnet > /config/worker.jsonnet
+              cp /config-template/runner.jsonnet /config/runner.jsonnet
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - { name: worker-config-template, mountPath: /config-template, readOnly: true }
+            - { name: worker-config, mountPath: /config }
+        - name: volume-init
+          image: busybox:1.36.1
+          command: ['sh', '-c', 'mkdir -pm 0777 /worker/build && mkdir -pm 0700 /worker/cache && chmod 0777 /worker']
+          volumeMounts:
+            - { name: worker-state, mountPath: /worker }
+      containers:
+        - name: runner
+          image: __RUNNER_IMAGE__
+          command: ['/bb/bb_runner', '/config/runner.jsonnet']
+          envFrom:
+            - secretRef: { name: matlab-license }
+          volumeMounts:
+            - { name: bb, mountPath: /bb, readOnly: true }
+            - { name: worker-config, mountPath: /config, readOnly: true }
+            - { name: worker-state, mountPath: /worker }
+            - { name: runner-wrapper, mountPath: /opt/rules_matlab/bin, readOnly: true }
+            - { name: matlab-license-secret, mountPath: /var/run/secrets/matlab-license, readOnly: true }
+        - name: worker
+          image: __BB_WORKER_IMAGE__
+          args: ['/config/worker.jsonnet']
+          volumeMounts:
+            - { name: worker-config, mountPath: /config, readOnly: true }
+            - { name: worker-state, mountPath: /worker }

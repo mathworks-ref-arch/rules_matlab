@@ -1,0 +1,146 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load(
+    "@rules_matlab//matlab:defs.bzl",
+    "codegen_defines",
+    "codegen_includes",
+    "simulink_codegen",
+)
+load(":counter_code_facts.bzl", "FACTS")
+
+# ============================================================================
+# `simulink_codegen` — generate code from a Simulink model and capture it as
+# Simulink produced it. START HERE: this package is the baseline, and each sibling
+# is the same three targets over a differently configured model.
+#
+#     bazel build //codegen/counter:counter_code
+#
+# gives three outputs:
+#
+#     bazel-bin/codegen/counter/counter_code/               <- the code generation
+#                                                              folder, natural layout
+#     bazel-bin/codegen/counter/counter_code_buildinfo.json <- the build as data
+#     bazel-bin/codegen/counter/counter_code_facts.bzl      <- the same data, loadable
+#
+# The first is a tree artifact Simulink writes straight into: `counter_ert_rtw/`,
+# `slprj/`, the generated makefile, the build metadata, the HTML report if the model
+# asks for one. Nothing is filtered, renamed or flattened.
+#
+# Plus `_matlabroot/`, the one directory Simulink did not write: the shared runtime
+# sources the generated code links against (here `rt_main.c`, `rt_logging.h`,
+# `ext_work.h`), copied in at their installation-relative paths so compiling the tree
+# needs no MATLAB. `../counter_with_main/` gets no `_matlabroot/` — that model
+# generates its own `ert_main.c`.
+#
+# The second describes the build as data: the preprocessor defines, the configuration
+# tokens, the model-reference graph, the dependency closure and the include
+# directories, every path relative to a named anchor (`codegen`, `workspace`) and
+# never absolute. It says which files are sources, which are headers, which must NOT
+# be compiled, and in what order the include directories go, and it drives the
+# `_matlabroot/` copy.
+#
+# The third is the same facts as Starlark you can `load()`. COMMIT it, using the
+# target `simulink_codegen` declares:
+#
+#     bazel run //codegen/counter:counter_code.update_facts --run_validations=false
+#     git diff codegen/counter/counter_code_facts.bzl
+#
+# It must be committed because it is a build INPUT: `cc_library` needs its sources as
+# labels during ANALYSIS, before the tree artifact exists. Review the diff before
+# committing.
+#
+# Once it is passed back as `facts` (below), the codegen target checks it on every
+# build and fails when it no longer matches — hence `--run_validations=false` on the
+# refresh, which is itself a build of that target. The check compares two existing
+# files and needs no license.
+#
+# COMPILING the captured code is a separate step, in ordinary C++ rules at the bottom
+# of this file. `simulink_codegen` produces no `CcInfo`:
+#
+#     bazel build //codegen/counter:counter_app
+#
+# EVERY MODEL IN THESE PACKAGES IS CONFIGURED "Generate code only"
+# (GenCodeOnly = 'on'), which the rule requires: it checks the setting and fails with
+# a message naming it rather than changing the model. See ../../../docs/rules.md for
+# the recommended model configuration.
+# ============================================================================
+
+# The model's Configuration Parameters decide what is generated. Bazel runs code
+# generation hermetically, declares the inputs, and captures the outputs.
+simulink_codegen(
+    name = "counter_code",
+    # The model's complete input set, hand-declared. (A real model would list its
+    # referenced .slx / .sldd / init .m here.) A reachability declaration only: the
+    # action can read nothing Bazel does not stage, and the model decides what it uses.
+    srcs = [],
+    # Handing the committed `FACTS` back to the rule that produced it is what lets the
+    # macro declare, beside this target:
+    #
+    #     //codegen/counter:counter_code.srcs        the sources, minus any main()
+    #     //codegen/counter:counter_code.hdrs        the headers
+    #     //codegen/counter:counter_code.main_srcs   just the main(), on its own
+    #
+    # Each is a `simulink_codegen_files` target copying the named files OUT of the tree
+    # artifact, so they become ordinary labels a `cc_library` can take during analysis.
+    # Writing them out by hand is still supported and is the answer for a list no
+    # helper projects; see ../modelref/BUILD.bazel, which does both.
+    #
+    # `.main_srcs` IS SEPARATE BECAUSE A `main()` IN A LIBRARY CANNOT BE LINKED INTO
+    # ANOTHER BINARY. Here it holds `_matlabroot/rtw/c/src/common/rt_main.c`, and
+    # `.srcs` is everything else. Use it in a `cc_binary`, or ignore it in favour of
+    # your own entry point.
+    facts = FACTS,
+    model = "counter.slx",
+)
+
+# ============================================================================
+# Compiling it — ordinary C++ rules, hand-written and yours.
+#
+#     bazel build //codegen/counter:counter //codegen/counter:counter_app
+#
+# Nothing below is a MATLAB rule: plain `cc_library` and `cc_binary`, resolving
+# whatever C++ toolchain your host offers, needing no MATLAB and no license.
+#
+# No file list, no include paths and no `-D` flags appear here. The `codegen_*`
+# helpers read `FACTS` at load time, so these targets stay as they are when the
+# model grows a subsystem — only `counter_code_facts.bzl` changes. Add your own
+# `copts = ["/W4"]` (or `["-Wall"]`) here; a regenerated facts file leaves it alone.
+#
+# `includes` NAMES THE CODEGEN TARGET rather than a path: these are OUTPUT-tree
+# paths, and `simulink_codegen_files` puts its outputs under `<name>/`, so an
+# unprefixed `counter_ert_rtw` resolves to nothing. `codegen = "counter_code"`
+# cannot drift from the target the macro declared; a hand-written prefix one
+# character off surfaces as a header the compiler cannot find.
+#
+# Both projections are load-bearing. Delete one and:
+#
+#   * without `defines`, `rt_main.c` stops at
+#     `#error: Must specify a model name. Define MODEL=name.` Other defines fail
+#     SILENTLY instead: `MAT_FILE=0` selects the stubbed logging branch, and an
+#     undefined `MAT_FILE` selects the enabled one, which still compiles and links.
+#   * without `includes`, `counter.c` stops at `Cannot open include file:
+#     'counter.h'` — generated code includes its own headers by basename, in code
+#     generation's search order.
+#
+# `counter_app` links because `counter.slx` leaves external mode and MAT-file
+# logging off. Turn either on in the model and the closure grows. It is built rather
+# than run: with MAT-file logging off, `rt_main.c` ignores `-tf` and steps forever.
+# ============================================================================
+
+cc_library(
+    name = "counter",
+    srcs = [":counter_code.srcs"],
+    hdrs = [":counter_code.hdrs"],
+    defines = codegen_defines(FACTS),
+    includes = codegen_includes(
+        FACTS,
+        codegen = "counter_code",
+    ),
+)
+
+cc_binary(
+    name = "counter_app",
+    srcs = [":counter_code.main_srcs"],
+    deps = [":counter"],
+)

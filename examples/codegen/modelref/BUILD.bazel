@@ -1,0 +1,564 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load(
+    "@rules_matlab//matlab:defs.bzl",
+    "codegen_defines",
+    "codegen_includes",
+    "matlab_deps",
+    "matlab_test",
+    "simulink_build",
+    "simulink_codegen",
+    "simulink_codegen_files",
+)
+load(":model_a_code_facts.bzl", A_FACTS = "FACTS")
+load(":model_b_code_facts.bzl", B_FACTS = "FACTS")
+load(":model_top_code_facts.bzl", TOP_FACTS = "FACTS")
+load(":shared_util_code_facts.bzl", SHARED_FACTS = "FACTS")
+
+# ============================================================================
+# MODEL REFERENCE — four models, four targets, and `deps` between them.
+#
+#     bazel build //codegen/modelref:model_top_app
+#
+# The topology is a diamond:
+#
+#     model_top
+#       +-- model_a  --+
+#       |              +--> shared_util
+#       +-- model_b  --+
+#
+# `shared_util` is reached by two paths, so it appears TWICE in the top model's
+# hierarchy. All three referenced models are therefore configured multi-instance with a
+# reusable-function interface; a single-instance shared model reached by two callers is
+# a model configuration error.
+#
+# ONE TARGET PER MODEL, and Bazel does the sharing. Building
+# `//codegen/modelref:model_top_code` runs FOUR actions: `shared_util` first, then
+# `model_a` and `model_b` in parallel, then `model_top`. `shared_util` runs ONCE for
+# both its callers.
+#
+# EACH TARGET DECLARES ONLY WHAT ITS OWN MODEL READS. A `deps` edge carries the
+# dependency's model and its `srcs` along with its generated code, so `model_top_code`
+# names neither `model_a.slx` nor `shared_util.slx` two levels down.
+#
+# `mdlref_banner.cgt` IS IN ALL FOUR `srcs` because all four models name it in their own
+# configuration. Do not rely on the `deps` edges to carry it up from `shared_util_code`:
+# a target must declare the files its own model reads. It is one label in four places,
+# so Bazel stages one file.
+#
+# THE TEMPLATE IS OPTIONAL. The shipped `ert_code_template.cgt` puts two moving tokens
+# in every banner: `%<SourceGeneratedOn>`, the time of the run, and `%<ModelVersion>`,
+# which Simulink bumps whenever the model is saved after an edit. `mdlref_banner.cgt` is
+# that template with both removed, so that when code generation does re-run the sources
+# come out byte-identical and the C compiles below stay cache hits. `%<ModelVersion>`
+# is the costly one: `shared_util`'s version lands in `shared_util.h`, which `model_a.h`
+# and `model_b.h` include, so one save of `shared_util` recompiles every library below.
+# The exception is `_sharedutils/const_params.c`: Simulink writes its banner itself, so no
+# template reaches it and its compile re-runs.
+#
+# *Support: complex numbers* IS ON in all four models, so each target rewrites
+# `_sharedutils/complex_types.h` under its own model name. Only the banner differs, so the
+# build accepts it, and every target above uses `shared_util_code`'s copy.
+#
+# `code_target` IS WHY THE FIRST THREE DIFFER FROM THE FOURTH. A top model's code lands
+# in `<model>_<target>_rtw/`, a referenced model's in `slprj/ert/<model>/`, and only the
+# second is a form a parent model's build can consume. Every target something else
+# depends on declares `code_target = "model_reference"`; naming a `top_model` target in
+# `deps` is an analysis error that says so.
+#
+# THE OUTPUTS ARE PARTITIONED ALONG THE `deps` CHAIN. Each action stages its
+# dependencies' trees, generates, then removes what it was given, so `model_top_code`
+# holds `model_top_ert_rtw/` alone and `slprj/ert/shared_util/` belongs to
+# `shared_util_code`. That is what keeps the `cc_library` graph below from compiling the
+# same runtime sources four times and failing the link on duplicate symbols — Bazel
+# deduplicates by LABEL, not by content.
+#
+# Between targets with no `deps` path there is no partition, so each keeps its own copy:
+# `//codegen/counter:counter_code`, `//codegen/counter_extmode:counter_extmode_code` and
+# `//demo:controller_code` all declare `_matlabroot/rtw/c/src/common/rt_main.c`, which
+# is harmless because no binary links two of them. Models that should share generated
+# code get an edge.
+#
+# AN UNDER-DECLARED `srcs` CAN STILL BUILD LOCALLY. Native Windows registers no sandbox
+# strategy at all — `--spawn_strategy=sandboxed` reports `no strategy with that
+# identifier was registered` — so an action reads an undeclared file straight out of the
+# source tree. The same build fails where inputs are staged: a sandboxed Linux host, or
+# a remote executor. Build under `--config=linux_host_sandbox` to catch it locally, and
+# read the build facts, which record the inputs code generation actually used.
+#
+# `srcs` IS NOT JUST MODELS. A MAT-file behind a model workspace, a data dictionary,
+# parameter scripts, a code template — whatever the configuration and the callbacks
+# reach for. It declares reachability; it decides nothing.
+# ============================================================================
+
+# The bottom of the diamond, and the only target here with no `deps`.
+#
+# `code_target = "model_reference"` builds it the way a parent's build needs it:
+# `slprj/ert/shared_util/`, not `shared_util_ert_rtw/`. Drop the attribute and this
+# target still generates code, but `model_a_code` below cannot use it: after a
+# top-model build, a reference build of the same model in the same folder reports its
+# source "did not exist" and generates it again.
+simulink_codegen(
+    name = "shared_util_code",
+    # `shared_util`'s model workspace has its data source set to this MAT-file, so the
+    # gain value lives here rather than in the diagram. Declared HERE and nowhere else,
+    # even though all four builds transitively need it.
+    srcs = [
+        "mdlref_banner.cgt",
+        "shared_util_data.mat",
+    ],
+    code_target = "model_reference",
+    facts = SHARED_FACTS,
+    model = "shared_util.slx",
+)
+
+# One of the two middle nodes. Everything `model_a` reads other than its own `.slx` and
+# the shared banner template belongs to `shared_util` and arrives through the `deps` edge.
+simulink_codegen(
+    name = "model_a_code",
+    srcs = ["mdlref_banner.cgt"],
+    code_target = "model_reference",
+    facts = A_FACTS,
+    model = "model_a.slx",
+    deps = [":shared_util_code"],
+)
+
+# Optional bootstrap tooling, shown on the model that needs `srcs` most.
+#
+#     bazel run //codegen/modelref:model_b_deps
+#
+# It writes `model_b_deps.bzl` from MATLAB dependency analysis. Run it when a model has
+# no `srcs` yet and no build facts to read, review the diff, commit it. No build depends
+# on this target.
+#
+# `depth` IS LEFT AT ITS DEFAULT, `compile`, WHICH IS WHY IT FINDS `model_b_extra.m`:
+# `model_b`'s PreLoadFcn runs `model_b_params`, which reaches `model_b_extra` through a
+# `run()` whose filename it BUILDS. `static` asks what the dependency analysis can FOLLOW
+# from the model, and a computed filename is not followable; `compile` asks the running
+# MATLAB which files are LOADED, and by then the callback has run one. Neither answer
+# contains the other, which is why a depth unions the rungs below it.
+#
+# WHAT IT FINDS IS NOT WHAT THIS TARGET DECLARES. `shared_util.slx` and
+# `shared_util_data.mat` are in the list and must NOT be in this `srcs`: they belong to
+# `shared_util_code`, which generates them, and arrive here through `deps`. Review the
+# list rather than loading it blindly. The `.slxc` cache files beside these models are
+# skipped as build artifacts.
+matlab_deps(
+    name = "model_b_deps",
+    model = "model_b.slx",
+)
+
+# The rung below the default, on the same model.
+#
+#     bazel run //codegen/modelref:model_b_static_deps
+#
+# `depth = "static"` is `dependencies.fileDependencyAnalysis` and no more: it compiles
+# nothing and builds nothing. It still needs Simulink to read the model; what it does not
+# need is a model that COMPILES. Reach for it when the deeper rung cannot run — a model
+# arriving with no `srcs` often cannot yet compile in a fresh MATLAB (a missing
+# dictionary, an unbuilt S-function), and `depth = "compile"` fails on it rather than
+# degrading. The failure names this depth.
+#
+# It is also the depth that leaves nothing behind; every rung past `static` runs from a
+# scratch directory under TMPDIR. All of them write the `.bzl` into your working copy, so
+# read `git status` afterwards.
+matlab_deps(
+    name = "model_b_static_deps",
+    depth = "static",
+    model = "model_b.slx",
+)
+
+# The other, and the one with inputs of its own.
+#
+# `model_b` HAS *Generate shared constants* OFF, so its Lookup Table's data stays in
+# `model_b_data.c`. With it on, Simulink adds that data to `_sharedutils/const_params.c`,
+# which `shared_util_code` owns, and this build fails with `stagedSourceChanged`.
+simulink_codegen(
+    name = "model_b_code",
+    # `model_b`'s PreLoadFcn runs model_b_params, which reaches model_b_extra
+    # through a run() with a COMPUTED filename. Both have to be listed; only the
+    # first is discoverable by reading the model.
+    srcs = [
+        "mdlref_banner.cgt",
+        "model_b_extra.m",
+        "model_b_params.m",
+    ],
+    code_target = "model_reference",
+    facts = B_FACTS,
+    model = "model_b.slx",
+    deps = [":shared_util_code"],
+)
+
+# The top of the diamond. `code_target` is left at its default, `top_model`, because
+# nothing depends on this one.
+#
+# `deps` names two targets and `srcs` names two files. That is the whole declaration for
+# a four-model hierarchy: `model_a.slx`, `model_b.slx`, `shared_util.slx`,
+# `shared_util_data.mat`, `model_b_params.m` and `model_b_extra.m` all arrive through
+# the two edges below.
+simulink_codegen(
+    name = "model_top_code",
+    srcs = [
+        # `model_top` is linked to this data dictionary, which holds TopGain.
+        "model_params.sldd",
+        # The file banner template all four models point at
+        # (ERTHdrFileBannerTemplate / ERTSrcFileBannerTemplate). It is a real
+        # input: change it and code generation re-runs.
+        "mdlref_banner.cgt",
+    ],
+    facts = TOP_FACTS,
+    model = "model_top.slx",
+    deps = [
+        ":model_a_code",
+        ":model_b_code",
+    ],
+)
+
+# The top of the ladder, on the top of the diamond.
+#
+#     bazel run //codegen/modelref:model_top_codegen_deps
+#
+# `depth = "codegen"` runs a full `slbuild`, the most this tool can observe. On a TOP
+# model that generates the whole hierarchy, so it writes the hierarchy's closure rather
+# than one target's `srcs` — 8 labels against the 2 `model_top_code` declares:
+#
+#     model_params.sldd      declared here
+#     mdlref_banner.cgt      declared here (and in the other three)
+#     model_a.slx           -+
+#     model_b.slx            |
+#     model_b_extra.m        +- arrive through the two `deps` edges
+#     model_b_params.m       |
+#     shared_util.slx        |  transitive: two levels down, named by no model here
+#     shared_util_data.mat  -+
+#
+# It reports what the MODEL reads; a `deps` graph exists so one target need not declare
+# all of it.
+#
+# `codegen` ASKS MORE OF THE MODEL THAN THE OTHER RUNGS DO. It needs Simulink Coder, it
+# needs Embedded Coder when the model targets `ert.tlc`, and it refuses a model
+# configured to BUILD rather than to generate code only. A missing license fails the
+# target and names the shallower rung; it never quietly writes the shorter list.
+#
+# A FILE MATLAB NEVER LOADS IS FOUND ONLY BY READING THE MODEL. `mdlref_banner.cgt` is in
+# the list because all four models NAME it; a `.tlc` is found the same way, when the
+# configuration names it or a named `.tlc` `%include`s it. The build facts remain the
+# authority on what code generation read.
+matlab_deps(
+    name = "model_top_codegen_deps",
+    depth = "codegen",
+    model = "model_top.slx",
+)
+
+# The same rung on a referenced model.
+#
+#     bazel run //codegen/modelref:model_b_codegen_deps
+#
+# `code_target` matches `model_b_code`'s, so the `slbuild` is the reference build that
+# target runs, not a top-model build it never does.
+matlab_deps(
+    name = "model_b_codegen_deps",
+    code_target = "model_reference",
+    depth = "codegen",
+    model = "model_b.slx",
+)
+
+# ============================================================================
+# Compiling the hierarchy — a `cc_library` per model, mirroring `deps` again.
+#
+#     bazel build //codegen/modelref:model_top_app
+#
+# Four libraries and one binary, each library taking ONLY its own model's files. The C++
+# graph copies the codegen graph because the `#include` graph in the generated code
+# copies the model reference graph:
+#
+#     model_a.h      ->  shared_util.h
+#     model_b.h      ->  shared_util.h
+#     model_top.h    ->  model_a.h, model_b.h   (NOT shared_util.h)
+#
+# `cc_library.includes` and `hdrs` both propagate to dependents, so the `deps` lines
+# below express exactly those rows; `--features=layering_check`, on a toolchain that
+# supports it, enforces them.
+#
+# NO EXTRACTION TARGETS APPEAR HERE. Each `simulink_codegen(facts = ...)` above declares
+# its own `<name>.srcs` and `<name>.hdrs`, and `model_top_code` — the only one whose
+# closure contains a `main()` — also gets `<name>.main_srcs`.
+#
+# `local_defines`, NOT `defines`. Bazel's `defines` propagate to every dependent's
+# compile, and each model's facts carry their own `-DMODEL=<name>`. Use `defines` on all
+# four and `model_top.c` is compiled with all four at once, with no warning and no build
+# failure:
+#
+#     /DMODEL=shared_util ... /DMODEL=model_a /DMODEL=model_b /DMODEL=model_top
+#
+# The entry points in the two binaries below are compiled outside the `model_top`
+# library and need none of its defines: both call the generated functions by name.
+# ============================================================================
+
+# The bottom of the diamond, and the only library the other three all reach. The shared
+# utility sources its Lookup Table generates, `look1_binlxpw.c` and `const_params.c`, are
+# in here — one copy, one label, one compile — because `shared_util_code` is the target
+# that generated them.
+cc_library(
+    name = "shared_util",
+    srcs = [":shared_util_code.srcs"],
+    hdrs = [":shared_util_code.hdrs"],
+    includes = codegen_includes(
+        SHARED_FACTS,
+        codegen = "shared_util_code",
+    ),
+    local_defines = codegen_defines(SHARED_FACTS),
+)
+
+# `model_a.h` includes `shared_util.h`, which is NOT in `model_a_code.hdrs` — nor is the
+# `-I` that finds it in `model_a`'s `includes`. Both the file and the search path arrive
+# through the one `deps` line. Delete it and the compile stops at that include:
+#
+#     model_a.h(24): fatal error C1083: Cannot open include file:
+#         'shared_util.h': No such file or directory
+cc_library(
+    name = "model_a",
+    srcs = [":model_a_code.srcs"],
+    hdrs = [":model_a_code.hdrs"],
+    includes = codegen_includes(
+        A_FACTS,
+        codegen = "model_a_code",
+    ),
+    local_defines = codegen_defines(A_FACTS),
+    deps = [":shared_util"],
+)
+
+# The second path to `shared_util`. It is the same `cc_library` target `model_a` depends
+# on, so the shared code is compiled once and linked once.
+cc_library(
+    name = "model_b",
+    srcs = [":model_b_code.srcs"],
+    hdrs = [":model_b_code.hdrs"],
+    includes = codegen_includes(
+        B_FACTS,
+        codegen = "model_b_code",
+    ),
+    local_defines = codegen_defines(B_FACTS),
+    deps = [":shared_util"],
+)
+
+# The top of the diamond. `deps` names two targets and reaches four models' code:
+# depending on `model_top` pulls the entire hierarchy into a link.
+#
+# Nothing in the hierarchy comes from the MATLAB installation. `model_top` turns on
+# "Generate an example main program" (GenerateSampleERTMain), so its entry point is a
+# generated `ert_main.c` rather than the shipped `rt_main.c`, and no `-I` points into
+# `_matlabroot/`.
+cc_library(
+    name = "model_top",
+    srcs = [":model_top_code.srcs"],
+    hdrs = [":model_top_code.hdrs"],
+    includes = codegen_includes(
+        TOP_FACTS,
+        codegen = "model_top_code",
+    ),
+    local_defines = codegen_defines(TOP_FACTS),
+    deps = [
+        ":model_a",
+        ":model_b",
+    ],
+)
+
+# `main()` comes from the generated `model_top_ert_rtw/ert_main.c`, the same route as
+# `//codegen/counter_with_main:counter_with_main_app`.
+cc_binary(
+    name = "model_top_app",
+    srcs = [":model_top_code.main_srcs"],
+    deps = [":model_top"],
+)
+
+# ============================================================================
+# YOUR OWN SOURCES, ALONGSIDE THE GENERATED ONES — two shapes.
+#
+#     bazel build //codegen/modelref:model_top_custom_app
+#     bazel build //codegen/modelref:model_top_code_descriptor
+#
+# What `simulink_codegen` declares are ordinary labels in this package, so they mix
+# freely with hand-written ones.
+#
+# 1. A HAND-WRITTEN SOURCE. `model_top_custom_app` replaces the generated `ert_main.c`
+# with `model_top_main.c`, which calls `model_top_initialize` / `_step` /
+# `_terminate` by name and reads `TopGain` out of the data dictionary through the
+# generated header. `srcs` is a plain list, so `[":model_top_code.srcs", "my_file.c"]` is
+# equally valid; this binary needs only the one file because the generated sources are
+# already in the `model_top` library it depends on.
+#
+# 2. A HAND-WRITTEN `simulink_codegen_files`. `codegen_srcs`, `codegen_hdrs` and
+# `codegen_main_srcs` return translation units and headers only. `codedescriptor.dmr` —
+# the machine-readable interface description `coder.getCodeDescriptor` reads — is not
+# compiled, so the facts file does not record it and no helper returns it: name its
+# tree-relative path by hand. Each extraction target roots its outputs under its own
+# name, so this one sits beside the declared ones without colliding.
+#
+# A hand-written `paths` is not read from `FACTS`, so the drift check cannot vouch for
+# it: rename the model and this target breaks at the copy, naming the file, but only
+# when built. It is also the only form available for a SUBSET — a `paths` list filtered
+# out of `codegen_srcs(FACTS)` is still a `paths` list.
+# ============================================================================
+
+cc_binary(
+    name = "model_top_custom_app",
+    srcs = ["model_top_main.c"],
+    deps = [":model_top"],
+)
+
+simulink_codegen_files(
+    name = "model_top_code_descriptor",
+    codegen = ":model_top_code",
+    paths = ["model_top_ert_rtw/codedescriptor.dmr"],
+)
+
+# ============================================================================
+# SIMULATING THE HIERARCHY — the model-reference simulation target, as an output.
+#
+#     bazel build //codegen/modelref:shared_util_simtarget
+#
+# Everything above generates CODE from these models. This section builds what SIMULATING
+# them needs, which is a different artifact produced by a different command.
+#
+# Simulating a model reference can require a compiled MEX — `<model>_msf.mexw64` on
+# Windows, `<model>_msf.mexa64` on Linux — and a parent cannot start stepping until every
+# reference beneath it has one. Nothing carries that build between two sandboxed actions,
+# so a `simulink_test` over a hierarchy like this one rebuilds the whole set inside its own
+# action, and the next test does it again. `simulink_build` lifts the work into one action
+# per model, built once and shared by every consumer that names the target in `deps`.
+#
+# THE MODE A PARENT USES DOES NOT DECIDE WHETHER THERE IS ANYTHING TO CAPTURE. Every Model
+# block in this package is set to Normal, and all four models still build a simulation
+# target: `slxcinfo` reports a `Model reference simulation target` row for each. What the
+# mode changes is whether a consumer has anything to gain, not what the producer writes.
+#
+# WHAT THE RULE DECLARES IS ONE FILE, `<model>.slxc`. `slbuild(model,
+# 'ModelReferenceSimTarget')` writes the MEX and the rest of the simulation target into
+# Simulink's cache folder, and the `.slxc` at the root of that folder is Simulink's own
+# transport for them: stage it into a cache folder whose outputs are ABSENT and Simulink
+# restores them instead of rebuilding. The basename has to stay `<model>.slxc`, because
+# that is the name Simulink looks up, so the rule puts it under a target-named
+# subdirectory rather than renaming it — which is also what keeps two of these targets in
+# one package from colliding.
+#
+# IT SUBSTITUTES ONLY FOR MISSING OUTPUTS. A `.slxc` is not part of Simulink's rebuild
+# checksum — those records live in the output tree — so staging one never argues with a
+# build whose outputs are already there. Bazel keys the file on the model and its `srcs`,
+# so editing either produces a new one.
+#
+# IT IS A HOST-SPECIFIC ARTIFACT. `slxcinfo` reports one row per payload, keyed on
+# `Model | Release | Platform | Target | Compiler`: the C COMPILER'S identity is part of
+# what Simulink matches on, next to the release and the platform. One of these is usable
+# by a lane running the same MATLAB, the same OS and the same compiler, and by nothing
+# else. Do not commit one into the tree, and do not expect a Windows-built cache entry to
+# spare a Linux action any work.
+#
+# `deps` MIRRORS THE CODEGEN GRAPH ABOVE, for the same reason and with the same payoff:
+# building `model_a`'s simulation target needs `shared_util`'s first, and `shared_util` is
+# one target, so it is built ONCE for both of its callers.
+#
+# THERE IS NO `model_top` TARGET, DELIBERATELY. The top of the diamond is the model that
+# SIMULATES; the simulation targets it needs belong to the three models it references.
+# `model_top` does build a simulation target of its own — nothing here references `model_top`,
+# so no consumer could ever restore it, which is the reason to leave the target out.
+#
+# EVERY TARGET BELOW IS TAGGED `manual`, AND MUST STAY THAT WAY. This artifact needs no
+# Coder license, but it does need a C COMPILER where MATLAB runs, and not every lane has
+# one: the `tools/docker/` images do, but on native Windows the action's hermetic env hides
+# an installed MSVC from `mex`, and a remote image need not ship one. An untagged target
+# would break `bazel build //...` on such a lane. Build them explicitly instead, on a lane
+# with a compiler:
+#
+#     bazel build //codegen/modelref:shared_util_simtarget
+#     bazel build //codegen/modelref:model_a_simtarget
+#     bazel build //codegen/modelref:model_b_simtarget
+#
+# With no compiler the underlying failure names the artifact rather than the cause —
+#
+#     shared_util_msf.mexw64 did not exist.  Failed to build.
+#
+# — which reads like a missing model or a bad path, and is why the rule wraps the build
+# and reports the compiler instead.
+#
+# NOTHING HERE CONSUMES THEM. This example ships no `.mldatx`, so there is no
+# `simulink_test` to hand them to; the consumer side — a test naming these targets in its
+# `deps` — is in `docs/rules.md` and in the ruleset's analysis tests.
+# ============================================================================
+
+# The bottom of the diamond, and again the only target with no `deps`.
+#
+# `srcs` is the list `shared_util_code` declares, because it is the same model reading the
+# same files: the model workspace takes its data source from `shared_util_data.mat`, and
+# the configuration names `mdlref_banner.cgt`. A target declares what its own model
+# reads. Over-declaring costs one staged file; under-declaring costs a failure that
+# appears only where inputs are staged — a sandboxed Linux host, or a remote executor —
+# and never on native Windows, which registers no sandbox strategy at all.
+simulink_build(
+    name = "shared_util_simtarget",
+    srcs = [
+        "mdlref_banner.cgt",
+        "shared_util_data.mat",
+    ],
+    model = "shared_util.slx",
+    tags = ["manual"],
+)
+
+# One of the two middle nodes, and the `deps` case. `shared_util.slx` and
+# `shared_util_data.mat` are named nowhere here: the edge carries them, along with
+# `shared_util`'s own `.slxc`, which is what stops this action from building that model's
+# simulation target a second time.
+simulink_build(
+    name = "model_a_simtarget",
+    srcs = ["mdlref_banner.cgt"],
+    model = "model_a.slx",
+    tags = ["manual"],
+    deps = [":shared_util_simtarget"],
+)
+
+# The second path to `shared_util`, and the model with the callback-reached inputs.
+# `model_b`'s PreLoadFcn runs `model_b_params`, which reaches `model_b_extra` through a
+# `run()` with a COMPUTED filename. Building a simulation target loads the model, so that
+# callback runs here exactly as it does for code generation and both files are inputs.
+simulink_build(
+    name = "model_b_simtarget",
+    srcs = [
+        "mdlref_banner.cgt",
+        "model_b_extra.m",
+        "model_b_params.m",
+    ],
+    model = "model_b.slx",
+    tags = ["manual"],
+    deps = [":shared_util_simtarget"],
+)
+
+# `packngo_file_list.m`, which lists a build's files for the code generation rules, is a
+# copy of packNGo's own selection. This compares the two:
+#
+#     bazel test //codegen/modelref:packngo_parity_test
+#
+# It generates `model_top`'s hierarchy into a temporary folder, packs it with packNGo
+# (`packType = 'hierarchical'`) and compares packNGo's manifest with the copy's list,
+# path by path. A release that changes what packNGo packs turns it red, naming the files.
+matlab_test(
+    name = "packngo_parity_test",
+    timeout = "long",
+    data = [
+        "mdlref_banner.cgt",
+        "model_a.slx",
+        "model_b.slx",
+        "model_b_extra.m",
+        "model_b_params.m",
+        "model_params.sldd",
+        "model_top.slx",
+        "packngo_parity.m",
+        "shared_util.slx",
+        "shared_util_data.mat",
+        "@rules_matlab//matlab/private/matlab_runner:packngo_file_list.m",
+    ],
+    statement = "r = getenv('TEST_SRCDIR'); if isempty(r), r = pwd; end; " +
+                "f = dir(fullfile(r, '**', 'packngo_parity.m')); " +
+                "assert(~isempty(f), 'packngo_parity.m was not staged in runfiles'); " +
+                "addpath(f(1).folder); " +
+                "packngo_parity()",
+)

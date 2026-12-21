@@ -1,0 +1,184 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+One Deployment per entry in `workers`, and one runner container per slot inside each.
+
+A WORKER POD IS an init container that drops the `bb_runner` binary into a shared volume, a
+second that creates the per-slot directories, one container per slot running your build
+image, and one `bb-worker` sidecar driving them all over unix sockets. Each runner container
+runs an action-environment image DIRECTLY and execs the injected /bb/bb_runner, so no bespoke
+worker image is needed.
+
+RESOURCE REQUESTS ARE MANDATORY AND THERE ARE NO LIMITS — see values.yaml under
+`workers.<pool>.resources`. Requests are declared per RUNNER container, so N slots request N
+times one slot's figure. The initContainers declare none.
+*/}}
+{{- range $family, $spec := .Values.workers }}
+{{- $image := include "farm.workerImage" (dict "root" $ "family" $family "spec" $spec) }}
+{{- $slotIds := include "farm.slotIds" $spec }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $family }}-worker
+  labels:
+    app: {{ $family }}-worker
+    rules-matlab/role: worker
+    rules-matlab/worker-pool: {{ $family }}
+    {{- include "farm.labels" $ | nindent 4 }}
+spec:
+  # STARTING size with the autoscaler enabled, fixed size without it. With it enabled, two
+  # writers own this field: `helm upgrade` resets the pool to the number in values.yaml and
+  # the next autoscaler tick moves it back to what demand justifies.
+  replicas: {{ $spec.replicas }}
+  # maxSurge 0 keeps two generations of this pod from serving at once, which would let the
+  # scheduler dispatch to a runner about to receive SIGTERM. A replacement pod waits for an
+  # old one to go, so `kubectl rollout status` sitting there for minutes is expected.
+  # maxUnavailable 1 rolls a multi-replica pool one pod at a time.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
+  # IMMUTABLE — the API server rejects a change to it on update.
+  selector: { matchLabels: { app: {{ $family }}-worker } }
+  template:
+    metadata:
+      labels:
+        app: {{ $family }}-worker
+        # Selects every worker pool at once, for the operations that apply to workers as a
+        # class and to nothing else in the namespace:
+        #   kubectl -n <namespace> get pods -l rules-matlab/role=worker
+        #   kubectl -n <namespace> logs -l rules-matlab/role=worker -c worker
+        rules-matlab/role: worker
+        rules-matlab/worker-pool: {{ $family }}
+        {{- include "farm.labels" $ | nindent 8 }}
+      annotations:
+        # A HASH OF THE RENDERED WORKER AND RUNNER CONFIGURATION, so editing either restarts
+        # this pool — bb-worker reads its jsonnet once, at startup. It covers every pool's
+        # configuration, so changing the cc pool's cache size also rolls the MATLAB pool.
+        checksum/config: {{ printf "%s%s" (include (print $.Template.BasePath "/worker-config.yaml") $) (include (print $.Template.BasePath "/runner-config.yaml") $) | sha256sum }}
+        # Consent for the cluster autoscaler to remove the node this pod occupies. Required:
+        # the autoscaler runs with --skip-nodes-with-local-storage=true by default and every
+        # worker pod mounts emptyDir volumes, so without this a node that has ever run a
+        # worker never scales back down. Eviction costs a drain, not a failed action.
+        # bb-storage does NOT carry this annotation.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+        # 9980 is the WORKER container's diagnostics server. The per-slot runner servers on
+        # `diagPortBase` and up are not scraped.
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9980"
+        prometheus.io/path: /metrics
+    spec:
+      # A DRAIN CEILING, not a delay — the pod exits as soon as it is idle. It is
+      # `execution.defaultTimeoutSeconds` from values.yaml, so any action the scheduler
+      # considers normal fits inside the window.
+      terminationGracePeriodSeconds: {{ $.Values.execution.defaultTimeoutSeconds }}
+      {{- include "farm.workerNodePlacement" $ | nindent 6 }}
+      {{- with $.Values.imagePullSecret }}
+      # From `imagePullSecret` in values.yaml. Needed only if your build images are in a
+      # private registry. A named Secret that does not exist is ignored when the pull
+      # succeeds without it.
+      imagePullSecrets:
+        - name: {{ . | quote }}
+      {{- end }}
+      volumes:
+        # The bb_runner binary, dropped in by the installer initContainer. Statically
+        # linked, so an action-environment image needs nothing installed to exec it.
+        - { name: bb, emptyDir: {} }
+        # The shared build directories, the per-slot input caches, and the unix sockets
+        # between worker and runners.
+        #
+        # THE INPUT CACHES LIVE HERE, so this is the volume the cache limits in values.yaml
+        # consume, and it is ephemeral node disk that no pod requests. No sizeLimit — that is
+        # enforced by evicting the pod; the LRU in the worker config evicts cache entries.
+        - { name: worker-state, emptyDir: {} }
+        # This pool's own worker configuration, and the runner configuration shared by all
+        # pools.
+        - { name: worker-config, configMap: { name: bb-worker-config-{{ $family }} } }
+        - { name: runner-config, configMap: { name: bb-runner-config } }
+        # ONE PRIVATE /tmp PER SLOT, which is what makes cleanTemporaryDirectories work: the
+        # kubelet creates an emptyDir mode 0777 with no sticky bit, so the runner's UID may
+        # unlink anything in it. Mounting it over /tmp also shadows whatever the image left
+        # there.
+        {{- range $i := until (int $spec.slotsPerPod) }}
+        - { name: tmp-{{ printf "%s%d" ($spec.slotPrefix | toString) $i }}, emptyDir: {} }
+        {{- end }}
+      initContainers:
+        # Installs /bb/bb_runner into the shared emptyDir. Its entrypoint copies the binary;
+        # only the target volume needs mounting.
+        - name: bb-runner-installer
+          image: {{ $.Values.buildbarnImages.runnerInstaller | quote }}
+          volumeMounts:
+            - { name: bb, mountPath: /bb }
+        # Creates the per-slot build and cache directories, which must exist before any
+        # container starts. bb-worker writes cache-<id> and hardlinks into build-<id>.
+        - name: volume-init
+          image: {{ $.Values.initImage | quote }}
+          env:
+            # Rendered from `slotsPerPod` and `slotPrefix`.
+            - { name: SLOT_IDS, value: {{ $slotIds | quote }} }
+          command:
+            - sh
+            - -c
+            - 'set -- $SLOT_IDS; for s in "$@"; do mkdir -pm 0777 "/worker/build-$s" && mkdir -pm 0700 "/worker/cache-$s"; done; chmod 0777 /worker'
+          volumeMounts:
+            - { name: worker-state, mountPath: /worker }
+      containers:
+        {{- range $i := until (int $spec.slotsPerPod) }}
+        {{- $slotId := printf "%s%d" ($spec.slotPrefix | toString) $i }}
+        # A SLOT — where one action at a time runs, as a process tree under the injected
+        # bb_runner.
+        #
+        # NO envFrom HERE, whatever this pool's `licensed` setting. The license Secret
+        # belongs on the `worker` container below, which is what populates an action's
+        # environment; on a runner it is inert.
+        - name: runner-{{ $slotId }}
+          image: {{ $image | quote }}
+          command: ['/bb/bb_runner', '/config/runner.jsonnet']
+          # Read by runner.jsonnet via std.extVar to pick this slot's build directory, socket
+          # path and diagnostics port out of the one shared config.
+          env:
+            - { name: SLOT_ID, value: {{ $slotId | quote }} }
+            - { name: DIAG_PORT, value: {{ add (int $spec.diagPortBase) $i | quote }} }
+          # PER SLOT, summed by Kubernetes into the pod's request — which also decides how
+          # many of these pods fit on a node. See `slotsPerPod` in values.yaml.
+          resources:
+            {{- toYaml $spec.resources | nindent 12 }}
+          volumeMounts:
+            - { name: bb, mountPath: /bb, readOnly: true }
+            - { name: runner-config, mountPath: /config, readOnly: true }
+            - { name: worker-state, mountPath: /worker }
+            # This slot's private /tmp, replacing the image's sticky root-owned one.
+            - { name: tmp-{{ $slotId }}, mountPath: /tmp }
+        {{- end }}
+        # THE WORKER — stock bb-worker. Leases actions from the scheduler and drives every
+        # slot's runner in this pod over /worker/runner-<id>.
+        - name: worker
+          image: {{ $.Values.buildbarnImages.worker | quote }}
+          args: ['/config/worker.jsonnet']
+          {{- if $spec.licensed }}
+          # THE LICENSE SECRET GOES HERE, as environment variables. worker.jsonnet reads
+          # MLM_LICENSE_TOKEN via std.extVar, and bb-worker is the process that builds each
+          # RunRequest, so it is the only one that can put the value into an action's
+          # environment.
+          envFrom:
+            - secretRef: { name: {{ $.Values.licenseSecret | quote }} }
+          {{- else }}
+          # NO envFrom. This pool's rendered configuration does not mention
+          # MLM_LICENSE_TOKEN, so its pods start in a namespace with no license Secret, and
+          # adding one would still not put the token in these actions' environments.
+          {{- end }}
+          env:
+            # This pod's name, via the downward API, so every replica announces a distinct
+            # worker ID. A shared ID makes replicas contend for one entry in the scheduler's
+            # worker table, silently.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef: { fieldPath: metadata.name }
+          # bb-worker streams inputs and outputs through the CAS and holds a hardlink cache
+          # index. An action's memory belongs to the runner containers.
+          resources:
+            requests: { memory: 256Mi, cpu: 200m }
+          volumeMounts:
+            - { name: worker-config, mountPath: /config, readOnly: true }
+            - { name: worker-state, mountPath: /worker }
+{{- end }}

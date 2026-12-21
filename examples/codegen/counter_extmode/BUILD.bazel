@@ -1,0 +1,84 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load(
+    "@rules_matlab//matlab:defs.bzl",
+    "codegen_defines",
+    "codegen_includes",
+    "simulink_codegen",
+)
+load(":counter_extmode_code_facts.bzl", "FACTS")
+
+# ============================================================================
+# ONE MODEL SETTING, AND THE BUILD FILE BARELY MOVES.
+#
+#     bazel build //codegen/counter_extmode:counter_extmode_app
+#
+# `counter_extmode.slx` is `../counter/counter.slx` with External mode on
+# (`ExtMode = 'on'`), the live link that lets a Simulink diagram monitor signals and
+# tune parameters in a running executable. That grows the closure — the external-mode
+# server and its transport arrive (`ext_work.c`, `ext_svr.c`, `updown.c`,
+# `rtiostream_interface.c`, `rtiostream_tcpip.c`, `rtiostream_utils.c`), and two
+# defines with them (`EXT_MODE=1`, `ON_TARGET_WAIT_FOR_START=0`). None of it is named
+# here; it arrives because the model asked for it.
+#
+# The code below is character-for-character `../counter/`'s, with one model swapped and
+# `linkopts` added.
+#
+# `defines` IS LOAD-BEARING FOR MORE THAN `MODEL`. `ext_work.h` is in the closure
+# either way — `rt_main.c` includes it unconditionally — but its whole body sits behind
+# `#ifdef EXT_MODE`. Delete `defines` from the `cc_library` below and `ext_work.c`
+# fails to compile:
+#
+#     ext_work.c(126): error C2059: syntax error: '{'
+#     ext_work.c(193): warning C4002: too many arguments for function-like macro
+#                      invocation 'rtExtModeCheckEndTrigger'
+#     ext_work.c(226): error C2449: found '{' at file scope (missing function header?)
+#
+# With the macro undefined the `#else` turns every entry point into a do-nothing macro
+# (`ext_work.h:104`: `#define rtExtModePauseIfNeeded(ei,st,sr)`), so the definition at
+# `ext_work.c:123` expands to a bare `void`. In `../counter/` the same deletion trips
+# `#error: Must specify a model name` — from the FIRST define in the list; this one
+# comes from `EXT_MODE` well down it.
+#
+# `linkopts` IS ALSO LOAD-BEARING, and marks the edge of what the facts file can tell
+# you. Delete it and the compile still succeeds; the link does not:
+#
+#     counter_extmode.lib(rtiostream_tcpip.obj) : error LNK2019: unresolved external
+#         symbol accept referenced in function serverAcceptSocket
+#     ... the same for bind, closesocket, connect, getsockname, getsockopt, htonl, ...
+#
+# External mode talks over TCP/IP, so the transport needs the platform's sockets
+# library. `FACTS` does not supply it: `ws2_32.lib` is a property of the HOST, not of
+# the model — the same source needs `-lsocket` on some targets and nothing on Linux.
+# Platform link libraries, `copts`, sanitizers and warning levels stay hand-written in
+# your `BUILD` file, and a regenerated facts file never touches them.
+# ============================================================================
+
+simulink_codegen(
+    name = "counter_extmode_code",
+    srcs = [],
+    facts = FACTS,
+    model = "counter_extmode.slx",
+)
+
+cc_library(
+    name = "counter_extmode",
+    srcs = [":counter_extmode_code.srcs"],
+    hdrs = [":counter_extmode_code.hdrs"],
+    defines = codegen_defines(FACTS),
+    includes = codegen_includes(
+        FACTS,
+        codegen = "counter_extmode_code",
+    ),
+)
+
+cc_binary(
+    name = "counter_extmode_app",
+    srcs = [":counter_extmode_code.main_srcs"],
+    linkopts = select({
+        "@platforms//os:windows": ["ws2_32.lib"],
+        "//conditions:default": [],
+    }),
+    deps = [":counter_extmode"],
+)

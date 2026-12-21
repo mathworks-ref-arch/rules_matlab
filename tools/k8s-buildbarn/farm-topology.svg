@@ -1,0 +1,101 @@
+<!-- Copyright 2026 The MathWorks, Inc. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 416" width="480" height="416"
+     role="img" aria-labelledby="t d">
+  <title id="t">A Buildbarn build farm on Kubernetes</title>
+  <desc id="d">Bazel, running on developer machines and CI, connects to a single gRPC
+    endpoint called bb-frontend. The frontend forwards execution requests to bb-scheduler,
+    which queues each action and matches it to a worker pool, and serves cache reads and
+    writes from bb-storage, the content-addressable store and action cache. The scheduler
+    dispatches to two pools of worker pods: matlab-worker pods, which run the MATLAB image,
+    and cc-worker pods, which run the C and C++ image. Each pod holds one or more runner
+    slots, and a slot executes one action at a time. bb-autoscaler sizes each pool
+    independently from queue depth.</desc>
+
+  <style>
+    .box   { stroke-width: 1.4; }
+    .h     { font: 700 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #1b2733; }
+    .s     { font: 400 9.5px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #5a6b7b; }
+    .m     { font: 400 9px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #5a6b7b; }
+    .slot  { font: 600 9px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #1b2733; }
+    .plus  { font: 400 15px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #8496a5; }
+    .pl    { font: 600 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #5a6b7b; }
+    .cap   { font: 400 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #5a6b7b; }
+    .wire  { stroke: #8496a5; stroke-width: 1.4; fill: none; }
+    .mid   { text-anchor: middle; }
+  </style>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="6" markerHeight="6"
+            orient="auto-start-reverse">
+      <path d="M0,1 L7,4 L0,7 z" fill="#8496a5"/>
+    </marker>
+  </defs>
+
+  <!-- The client -->
+  <rect class="box" x="120" y="6" width="240" height="40" rx="8" fill="#eef4f8" stroke="#8496a5"/>
+  <text class="h mid" x="240" y="25">Bazel — developer machines and CI</text>
+  <text class="m mid" x="240" y="38">--remote_executor  ·  --remote_cache</text>
+
+  <path class="wire" d="M240,46 V74" marker-end="url(#arrow)"/>
+
+  <!-- The farm -->
+  <rect class="box" x="8" y="74" width="464" height="306" rx="14" fill="#f4f9fc" stroke="#9fb0bd"/>
+  <text class="pl" x="22" y="93">Buildbarn build farm — one Kubernetes namespace</text>
+
+  <rect class="box" x="140" y="104" width="200" height="42" rx="8" fill="#cbe9f6" stroke="#0076a8"/>
+  <text class="h mid" x="240" y="123">bb-frontend</text>
+  <text class="s mid" x="240" y="137">the one endpoint Bazel dials</text>
+
+  <path class="wire" d="M240,146 V158"/>
+  <path class="wire" d="M120,158 H360"/>
+  <path class="wire" d="M120,158 V172" marker-end="url(#arrow)"/>
+  <path class="wire" d="M360,158 V172" marker-end="url(#arrow)"/>
+
+  <rect class="box" x="40" y="172" width="160" height="54" rx="8" fill="#cbe9f6" stroke="#00a0d1"/>
+  <text class="h mid" x="120" y="191">bb-scheduler</text>
+  <text class="s mid" x="120" y="205">queues each action and</text>
+  <text class="s mid" x="120" y="217">matches it to a pool</text>
+
+  <rect class="box" x="280" y="172" width="160" height="54" rx="8" fill="#dff0e6" stroke="#2e8b57"/>
+  <text class="h mid" x="360" y="191">bb-storage</text>
+  <text class="s mid" x="360" y="205">content-addressable store</text>
+  <text class="s mid" x="360" y="217">and action cache</text>
+
+  <!-- Routing bus: scheduler out to the two pools -->
+  <path class="wire" d="M120,226 V238"/>
+  <path class="wire" d="M120,238 H360"/>
+  <path class="wire" d="M120,238 V252" marker-end="url(#arrow)"/>
+  <path class="wire" d="M360,238 V252" marker-end="url(#arrow)"/>
+
+  <!-- MATLAB pool -->
+  <rect class="box" x="22" y="252" width="196" height="92" rx="10" fill="#fdf0e6" stroke="#e97132"/>
+  <text class="h mid" x="120" y="271">matlab-worker pods</text>
+  <text class="s mid" x="120" y="285">run the MATLAB image</text>
+  <rect class="box" x="32" y="292" width="54" height="34" rx="5" fill="#f8d9bd" stroke="#c9631f"/>
+  <text class="slot mid" x="59" y="313">slot</text>
+  <rect class="box" x="93" y="292" width="54" height="34" rx="5" fill="#f8d9bd" stroke="#c9631f"/>
+  <text class="slot mid" x="120" y="313">slot</text>
+  <rect class="box" x="154" y="292" width="54" height="34" rx="5" fill="none" stroke="#c9631f"
+        stroke-dasharray="3 3"/>
+  <text class="plus mid" x="181" y="315">+</text>
+  <text class="m mid" x="120" y="339">one action per slot</text>
+
+  <!-- C/C++ pool -->
+  <rect class="box" x="262" y="252" width="196" height="92" rx="10" fill="#eef2f5" stroke="#8496a5"/>
+  <text class="h mid" x="360" y="271">cc-worker pods</text>
+  <text class="s mid" x="360" y="285">run the C/C++ image</text>
+  <rect class="box" x="272" y="292" width="54" height="34" rx="5" fill="#dde5ea" stroke="#5a6b7b"/>
+  <text class="slot mid" x="299" y="313">slot</text>
+  <rect class="box" x="333" y="292" width="54" height="34" rx="5" fill="#dde5ea" stroke="#5a6b7b"/>
+  <text class="slot mid" x="360" y="313">slot</text>
+  <rect class="box" x="394" y="292" width="54" height="34" rx="5" fill="none" stroke="#5a6b7b"
+        stroke-dasharray="3 3"/>
+  <text class="plus mid" x="421" y="315">+</text>
+  <text class="m mid" x="360" y="339">one action per slot</text>
+
+  <!-- Autoscaling -->
+  <rect class="box" x="22" y="352" width="436" height="20" rx="6" fill="#e8eef2" stroke="#8496a5"/>
+  <text class="m mid" x="240" y="366">bb-autoscaler — each pool is sized independently from queue depth</text>
+
+  <text class="cap mid" x="240" y="400">Two pools, matched automatically by the image each action asks for.</text>
+</svg>

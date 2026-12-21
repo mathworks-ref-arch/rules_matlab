@@ -1,0 +1,7 @@
+# Copyright 2026 The MathWorks, Inc.
+
+/bazel-*
+bazel-*
+MODULE.bazel.lock
+user.bazelrc
+.env.local

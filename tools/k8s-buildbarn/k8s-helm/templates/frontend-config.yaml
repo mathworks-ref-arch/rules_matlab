@@ -1,0 +1,72 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+bb-frontend's configuration. It is the bb-storage binary running a frontend config.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bb-frontend-config
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+data:
+  frontend.jsonnet: |
+    {
+      global: { diagnosticsHttpServer: {
+        httpServers: [{ listenAddresses: [':9980'], authenticationPolicy: { allow: {} } }],
+        enablePrometheus: true,
+        enablePprof: {{ .Values.diagnostics.enablePprof }},
+      } },
+      grpcServers: [{ listenAddresses: [':8980'], authenticationPolicy: { allow: {} } }],
+      maximumMessageSizeBytes: {{ include "farm.maximumMessageSizeBytes" . }},
+      // Forward Execute requests to the scheduler's client port. The JMESPath expression
+      // propagates Bazel's RequestMetadata so the scheduler can group operations by
+      // invocation, which is what makes its status page readable per build.
+      schedulers: {
+        '': {
+          endpoint: {
+            address: 'bb-scheduler:8982',
+            addMetadataJmespathExpression: {
+              expression: |||
+                {
+                  "build.bazel.remote.execution.v2.requestmetadata-bin": incomingGRPCMetadata."build.bazel.remote.execution.v2.requestmetadata-bin"
+                }
+              |||,
+            },
+          },
+        },
+      },
+      contentAddressableStorage: {
+        backend: { grpc: { client: { address: 'bb-storage:8981' } } },
+        getAuthorizer: { allow: {} },
+        putAuthorizer: { allow: {} },
+        findMissingAuthorizer: { allow: {} },
+      },
+      // READ THE ACTION CACHE THROUGH A COMPLETENESS CHECK — Bazel requires it, and the
+      // decorator belongs on the action cache. Every GetActionResult then verifies that the
+      // CAS blobs the entry references still exist; an entry whose outputs are gone is
+      // reported NOT_FOUND, so Bazel re-runs the action instead of taking a cache hit and
+      // then failing to fetch its outputs.
+      //
+      // There is no CAS address here: the message carries only `backend` and
+      // `maximumTotalTreeSizeBytes`, and it checks against contentAddressableStorage above.
+      actionCache: {
+        backend: {
+          completenessChecking: {
+            backend: { grpc: { client: { address: 'bb-storage:8981' } } },
+            // Bounds the combined size of the Tree objects one ActionResult may reference —
+            // directory METADATA, not file contents, so it does not cap output size. Leaving
+            // it unset means 0, which would reject everything.
+            maximumTotalTreeSizeBytes: 64 * 1024 * 1024,
+          },
+        },
+        getAuthorizer: { allow: {} },
+        putAuthorizer: { allow: {} },
+      },
+      fileSystemAccessCache: {
+        backend: { grpc: { client: { address: 'bb-storage:8981' } } },
+        getAuthorizer: { allow: {} },
+        putAuthorizer: { allow: {} },
+      },
+      executeAuthorizer: { allow: {} },
+    }

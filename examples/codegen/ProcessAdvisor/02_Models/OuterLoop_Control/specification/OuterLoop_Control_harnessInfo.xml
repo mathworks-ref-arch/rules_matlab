@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<HarnessInformation>
+  <Harness>
+    <P Name="Name">OuterLoop_Control_Harness_HLR_6</P>
+    <P Name="Description"/>
+    <P Name="CreatedBy">The MathWorks, Inc.</P>
+    <P Name="CreatedOn">Sat Apr 04 14:28:03 2020</P>
+    <P Name="ModifiedBy">The MathWorks, Inc.</P>
+    <P Name="LastSaved">Thu May 28 04:18:00 2026</P>
+    <P Name="Owner">bd</P>
+    <P Name="OwnerType">BD_HARNESS</P>
+    <P Name="OwnerPath">.</P>
+    <P Name="Directory"/>
+    <P Name="FileName">OuterLoop_Control_Harness_HLR_6.slx</P>
+    <P Name="SavedVersion">26.1</P>
+    <P Name="HarnessUUID">560d15fd-8b1e-4ee0-91ae-0bab028afd9a</P>
+    <P Name="HarnessConnectionsMap">0,1,2,3|0,1,2|0,0,0,0||</P>
+    <P Name="VerificationMode">0</P>
+    <P Name="HarnessOwnerCheckSum">0,0,0,0</P>
+    <P Name="RebuildOnOpen">false</P>
+    <P Name="RebuildModelData">false</P>
+    <P Name="Graphical">false</P>
+    <P Name="DriveFcnCallWithTS">true</P>
+    <P Name="ScheduleInitTermReset">false</P>
+    <P Name="AutoShapeInputs">false</P>
+    <P Name="SLDVCompatible">no</P>
+    <P Name="SynchronizationMode">1</P>
+    <P Name="IsImported">false</P>
+    <P Name="PostRebuildCB"/>
+    <P Name="IsCodeContext">false</P>
+    <P Name="SchedulerBlock">0</P>
+    <P Name="SourceTypeString">Inport</P>
+    <P Name="SinkTypeString">Outport</P>
+    <P Name="CustomSourcePath"/>
+    <P Name="CustomSinkPath"/>
+    <P Name="BlockSIDs">2|20|0|0|0|0|0</P>
+    <P Name="OpenGraphs">||||OuterLoop_Control_Harness_HLR_6</P>
+    <P Name="ExistingBuildFolder"/>
+    <P Name="FunctionInterfaceName"/>
+  </Harness>
+  <Harness>
+    <P Name="Name">OuterLoop_Control_Harness_HLR_7</P>
+    <P Name="Description"/>
+    <P Name="CreatedBy">The MathWorks, Inc.</P>
+    <P Name="CreatedOn">Sat Apr 04 14:31:37 2020</P>
+    <P Name="ModifiedBy">The MathWorks, Inc.</P>
+    <P Name="LastSaved">Thu May 28 04:17:57 2026</P>
+    <P Name="Owner">bd</P>
+    <P Name="OwnerType">BD_HARNESS</P>
+    <P Name="OwnerPath">.</P>
+    <P Name="Directory"/>
+    <P Name="FileName">OuterLoop_Control_Harness_HLR_7.slx</P>
+    <P Name="SavedVersion">26.1</P>
+    <P Name="HarnessUUID">4493bae9-f35f-40ab-80c6-30b8fe44310a</P>
+    <P Name="HarnessConnectionsMap">0,1,2,3|0,1,2|0,0,0,0||</P>
+    <P Name="VerificationMode">0</P>
+    <P Name="HarnessOwnerCheckSum">0,0,0,0</P>
+    <P Name="RebuildOnOpen">false</P>
+    <P Name="RebuildModelData">false</P>
+    <P Name="Graphical">false</P>
+    <P Name="DriveFcnCallWithTS">true</P>
+    <P Name="ScheduleInitTermReset">false</P>
+    <P Name="AutoShapeInputs">false</P>
+    <P Name="SLDVCompatible">no</P>
+    <P Name="SynchronizationMode">1</P>
+    <P Name="IsImported">false</P>
+    <P Name="PostRebuildCB"/>
+    <P Name="IsCodeContext">false</P>
+    <P Name="SchedulerBlock">0</P>
+    <P Name="SourceTypeString">Inport</P>
+    <P Name="SinkTypeString">Outport</P>
+    <P Name="CustomSourcePath"/>
+    <P Name="CustomSinkPath"/>
+    <P Name="BlockSIDs">2|20|0|0|0|0|0</P>
+    <P Name="OpenGraphs">||||OuterLoop_Control_Harness_HLR_7</P>
+    <P Name="ExistingBuildFolder"/>
+    <P Name="FunctionInterfaceName"/>
+  </Harness>
+  <Harness>
+    <P Name="Name">OuterLoop_Control_Harness_HLR_8</P>
+    <P Name="Description"/>
+    <P Name="CreatedBy">The MathWorks, Inc.</P>
+    <P Name="CreatedOn">Sat Apr 04 14:33:31 2020</P>
+    <P Name="ModifiedBy">The MathWorks, Inc.</P>
+    <P Name="LastSaved">Thu May 28 04:17:50 2026</P>
+    <P Name="Owner">bd</P>
+    <P Name="OwnerType">BD_HARNESS</P>
+    <P Name="OwnerPath">.</P>
+    <P Name="Directory"/>
+    <P Name="FileName">OuterLoop_Control_Harness_HLR_8.slx</P>
+    <P Name="SavedVersion">26.1</P>
+    <P Name="HarnessUUID">547667ac-3997-4cdf-b48e-f7f29c701726</P>
+    <P Name="HarnessConnectionsMap">0,1,2,3|0,1,2|0,0,0,0||</P>
+    <P Name="VerificationMode">0</P>
+    <P Name="HarnessOwnerCheckSum">0,0,0,0</P>
+    <P Name="RebuildOnOpen">false</P>
+    <P Name="RebuildModelData">false</P>
+    <P Name="Graphical">false</P>
+    <P Name="DriveFcnCallWithTS">true</P>
+    <P Name="ScheduleInitTermReset">false</P>
+    <P Name="AutoShapeInputs">false</P>
+    <P Name="SLDVCompatible">no</P>
+    <P Name="SynchronizationMode">1</P>
+    <P Name="IsImported">false</P>
+    <P Name="PostRebuildCB"/>
+    <P Name="IsCodeContext">false</P>
+    <P Name="SchedulerBlock">0</P>
+    <P Name="SourceTypeString">Inport</P>
+    <P Name="SinkTypeString">Outport</P>
+    <P Name="CustomSourcePath"/>
+    <P Name="CustomSinkPath"/>
+    <P Name="BlockSIDs">2|20|0|0|0|0|0</P>
+    <P Name="OpenGraphs"/>
+    <P Name="ExistingBuildFolder"/>
+    <P Name="FunctionInterfaceName"/>
+  </Harness>
+  <ModelMetadata>
+    <P Name="ModelUUID">83a1a003-46ba-4c0d-b0f5-04762232800b</P>
+    <P Name="OwnerBDName">OuterLoop_Control</P>
+  </ModelMetadata>
+</HarnessInformation>

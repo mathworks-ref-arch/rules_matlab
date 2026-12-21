@@ -1,0 +1,7 @@
+# Copyright 2026 The MathWorks, Inc.
+
+# A block library in a package of its own. `cross_child` links to its `Scale` block.
+exports_files(
+    ["cross_lib.slx"],
+    visibility = ["//codegen/cross_package:__subpackages__"],
+)

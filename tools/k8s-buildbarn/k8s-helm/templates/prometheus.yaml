@@ -1,0 +1,115 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+A minimal Prometheus, scoped to this namespace. It feeds the autoscaler, which reads queue
+depth from the scheduler's metrics and cannot scale without it.
+
+BOTH THIS AND THE AUTOSCALER ARE OPTIONAL. Set `prometheus.enabled: false` and
+`autoscaler.enabled: false` and the pools stay at the replica counts in values.yaml.
+
+IF YOU ALREADY RUN PROMETHEUS, use it instead: set `prometheus.enabled: false` and point
+`autoscaler.prometheusEndpoint` at yours. The scrape configuration in prometheus-config.yaml
+is the whole requirement.
+
+The storage is an emptyDir with a short retention.
+*/}}
+{{- if .Values.prometheus.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+---
+# Pod discovery only, and only in this namespace — no cluster-wide read.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prometheus
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prometheus
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: prometheus
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    # EXPLICIT — Helm does not rewrite a namespace nested inside a subject list.
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  labels:
+    app: prometheus
+    {{- include "farm.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: prometheus } }
+  template:
+    metadata:
+      labels:
+        app: prometheus
+        {{- include "farm.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/prometheus-config.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: prometheus
+      # The upstream image runs as nobody and needs to own its TSDB directory.
+      securityContext:
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+      containers:
+        - name: prometheus
+          image: {{ .Values.prometheusImage | quote }}
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time={{ .Values.prometheus.retention }}
+            - --web.listen-address=:9090
+          ports:
+            - { containerPort: 9090, name: http }
+          readinessProbe:
+            httpGet: { path: /-/ready, port: 9090 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /-/healthy, port: 9090 }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.prometheus.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/prometheus }
+            - { name: tsdb, mountPath: /prometheus }
+      volumes:
+        - { name: config, configMap: { name: prometheus-config } }
+        - { name: tsdb, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  labels:
+    app: prometheus
+    {{- include "farm.labels" . | nindent 4 }}
+spec:
+  selector: { app: prometheus }
+  ports:
+    - { name: http, port: 9090, targetPort: 9090 }
+{{- end }}

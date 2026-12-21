@@ -1,0 +1,31 @@
+# Copyright 2026 The MathWorks, Inc.
+
+# Bazel
+/bazel-*
+bazel-*
+MODULE.bazel.lock
+user.bazelrc*
+# The template a consumer copies is `examples/user.example.bazelrc`, named so that it
+# does not match the pattern above and needs no negation to survive it. It also ends in
+# `.bazelrc`, so editors highlight it as one.
+
+# Release archives produced by tools/release/build_release_archive.sh
+/dist/
+
+# Simulink/MATLAB build & working output. Model Advisor / codegen write an slprj/
+# working dir (and cache/report files) relative to the working directory; on host
+# execution (native install, no sandbox) that can land in the source tree. These
+# patterns keep any such stray artifact out of commits. See
+# run_modeladvisor_check.m.
+slprj/
+*.slxc
+
+
+# Local license-token env-file for local-docker dev mode (holds MLM_LICENSE_TOKEN).
+.env.local
+.local/
+examples/.build.log
+examples/bep.json
+
+# Agent tooling is not part of this repository.
+.claude/

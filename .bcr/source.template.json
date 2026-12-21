@@ -1,0 +1,5 @@
+{
+  "url": "https://github.com/mathworks-ref-arch/rules_matlab/releases/download/v{VERSION}/rules_matlab-v{VERSION}.tar.gz",
+  "integrity": "",
+  "strip_prefix": "rules_matlab-{VERSION}"
+}

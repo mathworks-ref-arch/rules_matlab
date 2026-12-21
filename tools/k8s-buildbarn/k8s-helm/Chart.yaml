@@ -1,0 +1,23 @@
+# Copyright 2024-2026 The MathWorks, Inc.
+apiVersion: v2
+name: matlab-rbe-farm
+description: A Buildbarn remote-execution farm for rules_matlab builds
+type: application
+
+# The chart's own version. Bump it when you change anything in this directory.
+version: 0.1.0
+
+# The Buildbarn release these templates are written against. It is the version that
+# appears in `helm list`, and the four component images in values.yaml are pinned to
+# releases from around this date.
+appVersion: "20260609"
+
+kubeVersion: ">=1.28.0-0"
+
+keywords:
+  - matlab
+  - bazel
+  - buildbarn
+  - remote-execution
+
+home: https://github.com/mathworks-ref-arch/rules_matlab

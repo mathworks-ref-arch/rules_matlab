@@ -1,0 +1,99 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_matlab//matlab:defs.bzl", "matlab_build", "matlab_run", "matlab_test")
+load("//:platforms.bzl", "example_platforms")
+
+# `bazel run //:hello` prints the MATLAB version from inside the pinned image.
+matlab_run(
+    name = "hello",
+    statement = "disp('Hello from MATLAB!')",
+)
+
+matlab_run(
+    name = "MATLAB_version",
+    statement = "ver",
+)
+
+# Remote-friendly companion to //:MATLAB_version: runs `ver` as a build action and
+# captures the output in a declared file, so `bazel build` can exercise Buildbarn.
+matlab_build(
+    name = "MATLAB_version_txt",
+    outs = ["MATLAB_version.txt"],
+    statement = "txt = evalc('ver'); fid = fopen('$(location MATLAB_version.txt)', 'w'); fprintf(fid, '%s', txt); fclose(fid);",
+)
+
+matlab_run(
+    name = "userid",
+    statement = "!id",
+)
+
+# Reports whether the licensing environment reaches the action. The token's value is
+# never printed, only whether it is set and how long it is.
+matlab_run(
+    name = "MATLAB_license",
+    statement = "token=getenv('MLM_LICENSE_TOKEN');" +
+                "if(strlength(token)>0);disp(sprintf('MLM_LICENSE_TOKEN set, %d chars', strlength(token)));else;disp('MLM_LICENSE_TOKEN not set');end;" +
+                "file=getenv('MLM_LICENSE_FILE');" +
+                "if(strlength(file)>0);disp(strcat('MLM_LICENSE_FILE=', file));end;",
+)
+
+# Several independent MATLAB run targets to run concurrently, to demonstrate
+# tear-down and isolation: each runs in its own fresh container / temp, so
+# parallel runs never collide on locks or leak state.
+[
+    matlab_run(
+        name = "concurrent_%d" % i,
+        statement = "fprintf('run {i} pid=%d ver=%s\\n', feature('getpid'), version)".format(i = i),
+    )
+    for i in range(1, 5)
+]
+
+# `bazel build //:save_mat` runs MATLAB as a cached, hermetic action and writes a
+# declared output. Referenced in the statement via $(location out.mat).
+matlab_build(
+    name = "save_mat",
+    outs = ["out.mat"],
+    statement = "x = 42; save('$(location out.mat)', 'x')",
+)
+
+# out_dir variant: the action fills a tree artifact with an unknown-ahead-of-time
+# set of files, referenced via the literal $(OUT_DIR) token.
+matlab_build(
+    name = "gen_many",
+    out_dir = "generated",
+    statement = "d = '$(OUT_DIR)'; for k = 1:3; save(fullfile(d, sprintf('f%d.mat', k)), 'k'); end",
+)
+
+# `bazel test //:t_pass` is green: MATLAB's -batch exits 0 when the statement
+# runs cleanly. A failing assert would exit nonzero and turn the target red.
+matlab_test(
+    name = "t_pass",
+    statement = "assert(1 == 1)",
+)
+
+# Exec platforms for the example (see platforms.bzl). Select one via
+# user.bazelrc; see user.example.bazelrc.
+example_platforms()
+
+# A TARGET platform, not an exec platform: bare-metal Cortex-M, the shape of thing
+# generated code is actually for. Deliberately NOT registered in any config's
+# --extra_execution_platforms — no MATLAB action could run here (there is no OS) and
+# no toolchain resolves to it. Pass it to `--platforms`:
+#
+#     bazel build --platforms=//:embedded_target_platform //codegen/counter:counter_code
+#
+# Use it to check that cross-compiling still runs the launcher your HOST can run: with
+# it in --platforms, a simulink_codegen target's action key must not change, while the
+# trailing `# Configuration:` checksum in `bazel aquery` output does. No other config
+# here makes the exec and target platforms differ.
+#
+# `os:none` is what no launcher can run on, so a rule that picked its launcher from the
+# target platform would pick nothing.
+platform(
+    name = "embedded_target_platform",
+    constraint_values = [
+        "@platforms//os:none",
+        "@platforms//cpu:armv7e-m",
+    ],
+    visibility = ["//visibility:public"],
+)

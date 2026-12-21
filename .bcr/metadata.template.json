@@ -1,0 +1,14 @@
+{
+  "homepage": "https://github.com/mathworks-ref-arch/rules_matlab",
+  "maintainers": [
+    {
+      "name": "MathWorks",
+      "github": "mathworks"
+    }
+  ],
+  "repository": [
+    "github:mathworks-ref-arch/rules_matlab"
+  ],
+  "versions": [],
+  "yanked_versions": {}
+}

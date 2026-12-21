@@ -1,0 +1,51 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+bb_runner's configuration — one ConfigMap shared by every runner container of every pool.
+Each container distinguishes itself with the SLOT_ID and DIAG_PORT environment variables the
+Deployment sets, read here via std.extVar. Containers in a pod share the network namespace,
+so the diagnostics port has to differ per slot.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bb-runner-config
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+data:
+  runner.jsonnet: |
+    local slotId = std.extVar('SLOT_ID');
+    {
+      global: { diagnosticsHttpServer: {
+        httpServers: [{
+          listenAddresses: [':' + std.extVar('DIAG_PORT')],
+          authenticationPolicy: { allow: {} },
+        }],
+        enablePrometheus: true,
+        enablePprof: {{ .Values.diagnostics.enablePprof }},
+      } },
+      buildDirectoryPath: '/worker/build-' + slotId,
+      grpcServers: [{
+        listenPaths: ['/worker/runner-' + slotId],
+        authenticationPolicy: { allow: {} },
+      }],
+      // PER-ACTION STATE RESET. The container is long-lived and the action is a process
+      // tree inside it, so these two wipe what an action can leave behind. Both are safe
+      // only because concurrency is 1 and each slot is its own container.
+      //
+      // /tmp HERE MUST BE THE SLOT'S PRIVATE emptyDir, not the image's /tmp. A distro /tmp is
+      // mode 1777 and root-owned, and under a sticky directory a process may unlink only
+      // files it owns — so a runner at uid 1001 emptying it gets EPERM and every slot fails
+      // its readiness check with
+      //
+      //   Worker failed readiness check: Failed to clean directory "/tmp":
+      //   operation not permitted
+      //
+      // while the pod reports all containers Running and every action queues forever.
+      cleanTemporaryDirectories: ['/tmp'],
+      // Kills processes under bb_runner's UID that started after it did. MATLAB leaves
+      // background children behind readily (service hosts, a hung -batch on timeout), and a
+      // leaked one consumes the slot's memory against the next action's request — so the
+      // symptom is a later action being OOM-killed, with nothing pointing at the leak.
+      cleanProcessTable: true,
+    }

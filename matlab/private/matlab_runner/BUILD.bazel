@@ -1,0 +1,9 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# MATLAB-side entry points invoked by the rules inside a hermetic action.
+# These .m files are action inputs (added to the sandbox / present in the pinned
+# image working dir), not shipped executables.
+exports_files(
+    glob(["*.m"]),
+    visibility = ["//visibility:public"],
+)

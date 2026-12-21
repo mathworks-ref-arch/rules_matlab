@@ -1,0 +1,70 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load(
+    "@rules_matlab//matlab:defs.bzl",
+    "codegen_defines",
+    "codegen_includes",
+    "simulink_codegen",
+)
+load(":counter_code_with_main_facts.bzl", "FACTS")
+
+# ============================================================================
+# THE GENERATED ENTRY POINT — the other route to a `main()`.
+#
+#     bazel build //codegen/counter_with_main:counter_with_main_app
+#
+# THE SAME RULE AS ../counter/, A DIFFERENTLY CONFIGURED MODEL. Embedded Coder's
+# example-main scaffolding (`ert_main.c`) appears in the output because THIS model turns
+# "Generate an example main program" (GenerateSampleERTMain) on, while `counter.slx`
+# next door leaves it off. There is no Bazel-side flag for it and no attribute to set:
+# the model configuration is the control surface, and this package differs from
+# `../counter/` only in which model it names.
+#
+# `//codegen/counter:counter_app` gets its `main()` from the MATLAB installation
+# (`_matlabroot/rtw/c/src/common/rt_main.c`, group `Legacy`). Here Embedded Coder writes
+# an `ert_main.c` into the build directory (group `BuildDir`) and the installation
+# harness is not in the closure at all — so this package has NO `_matlabroot/` directory:
+# every file it compiles was generated.
+#
+# `entryPoints` IS RECORDED RATHER THAN GUESSED, and this package is why. `ert_main.c`
+# carries the SAME group as the model's own `counter_with_main.c`, which must go in the
+# library, so no field code generation reports separates an entry point from any other
+# source. `codegen_srcs` asks `entryPoints` instead, which the MATLAB action settled by
+# READING each source: strip the comments, find `main` followed by `(` and a `{` after
+# the parameter list. `ert_main.c:19` declares
+# `int_T main(int_T argc, const char *argv[])` — a typedef, not `int` — so a detector
+# keyed on `int main` would miss it, and matching the FILENAME would only cover the two
+# harnesses the product happens to ship.
+#
+# So `:counter_code_with_main.main_srcs` holds `ert_main.c` and
+# `//codegen/counter:counter_code.main_srcs` holds `rt_main.c` — one `facts` attribute
+# either way, and neither `BUILD` file names a file.
+#
+# No `linkopts` here: External mode is off, so nothing needs the host's sockets library.
+# Compare `../counter_extmode/`.
+# ============================================================================
+
+simulink_codegen(
+    name = "counter_code_with_main",
+    srcs = [],
+    facts = FACTS,
+    model = "counter_with_main.slx",
+)
+
+cc_library(
+    name = "counter_with_main",
+    srcs = [":counter_code_with_main.srcs"],
+    hdrs = [":counter_code_with_main.hdrs"],
+    defines = codegen_defines(FACTS),
+    includes = codegen_includes(
+        FACTS,
+        codegen = "counter_code_with_main",
+    ),
+)
+
+cc_binary(
+    name = "counter_with_main_app",
+    srcs = [":counter_code_with_main.main_srcs"],
+    deps = [":counter_with_main"],
+)

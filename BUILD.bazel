@@ -1,0 +1,23 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# Root package. Rules live under //matlab.
+
+exports_files(["LICENSE.md"])
+
+# `bazel run //:buildifier` formats and lints all Starlark in the repo in place.
+# `bazel run //:buildifier.check` verifies without editing and exits non-zero on
+# any diff or warning; that is the target CI runs.
+#
+# Both wrap //tools/buildifier rather than @buildifier_prebuilt's `buildifier()`
+# macro, whose generated Windows launcher silently lints nothing — and still
+# exits 0 — when the output base and the repo are on different drives. See
+# tools/buildifier/buildifier.sh.
+alias(
+    name = "buildifier",
+    actual = "//tools/buildifier:fix",
+)
+
+alias(
+    name = "buildifier.check",
+    actual = "//tools/buildifier:check",
+)

@@ -1,0 +1,31 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# rules_matlab — Bazel rules for running MATLAB and Simulink under
+# `bazel build` / `bazel test`.
+#
+# Ships the MATLAB toolchain, the rules, and the `matlab` module extension. It
+# registers no toolchain and declares no exec platform: a dependency must not impose
+# those on its consumers. Consumers wire their own MATLAB installation via the
+# extension — see the README and //examples for a runnable setup.
+module(
+    name = "rules_matlab",
+    version = "0.0.0",
+    compatibility_level = 1,
+)
+
+bazel_dep(name = "platforms", version = "1.0.0")
+
+# No rules_cc dependency, deliberately: `simulink_codegen` generates code and
+# captures it, so no rule here touches `cc_common` or produces `CcInfo`. A consumer
+# who compiles the generated output declares `rules_cc` in their own module.
+
+# Bazel 8 no longer provides native sh_binary/sh_test with a wired sh toolchain,
+# so the launcher and its tests use the Starlark rules from rules_shell.
+bazel_dep(name = "rules_shell", version = "0.3.0")
+
+# Development-only dependencies (not surfaced to consumers).
+bazel_dep(name = "buildifier_prebuilt", version = "8.2.0.2", dev_dependency = True)
+
+# `unittest` for the load-time helpers in //matlab/rules. A dev dependency because
+# only //matlab/rules/tests loads it.
+bazel_dep(name = "bazel_skylib", version = "1.7.1", dev_dependency = True)

@@ -1,0 +1,442 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# user.example.bazelrc — copy to `user.bazelrc` (gitignored) for local dev.
+#
+# `.bazelrc` already does `try-import %workspace%/user.bazelrc`, so anything here is
+# picked up once copied. Keep secrets out of the committed `.bazelrc`.
+#
+# BAZEL NEVER READS THIS FILE. Only `user.bazelrc` is imported, so selecting a config
+# before copying fails with a message that does not mention the copy step:
+#   ERROR: Config value 'win_host' is not defined in any .rc file
+#
+# THE ROOT MODULE NEEDS ITS OWN COPY. `//.bazelrc` at the repo root also does
+# `try-import %workspace%/user.bazelrc`, and the root module fetches from the Bazel
+# Central Registry too. Nothing in this directory applies there — a root-level
+# `user.bazelrc` is a separate file. It needs none of the MATLAB configuration below
+# (the root module declares no toolchain and no test targets); the one thing it may
+# need is the TLS startup option in the first global section.
+#
+# Everything below is a named CONFIG, inert until selected:
+#
+#   bazel run  //:hello --config=linux_host_sandbox
+#   bazel test //...    --config=linux_docker_sandbox
+#
+#   config                MATLAB runs in     sandboxed?             disk / remote cache
+#   --------------------  -----------------  ---------------------  -------------------
+#   linux_host_sandbox    host install       yes                    yes / yes
+#   linux_docker_sandbox  sibling container  yes — opt-in, below    yes / yes
+#   win_host              host install       no — none on Windows   yes / yes
+#   win_docker            sibling container  no — none on Windows   yes / yes
+#   remote                Buildbarn cluster  n/a                    Linux/WSL client only
+#   remote_minikube       local Minikube     n/a                    Linux/WSL client only
+#
+# `host` = native MATLAB install, `docker` = `docker run`, `_sandbox` = Bazel sandboxes
+# actions. Windows has no sandbox strategy at all, so the win_* configs cannot have one.
+#
+# PICK ONE. Two configs set the same flags and the second wins; the remote configs'
+# exec platforms ACCUMULATE rather than replace. To skip typing --config, set
+# `common --config=<name>` at the bottom of your copy.
+#
+# ONCE YOU SET `common --config=<name>`, PASSING A DIFFERENT --config DOES NOT OVERRIDE
+# IT — the two COMBINE. Selecting a second lane on the command line is not a way to
+# switch lanes; you must edit (or comment out) that line. A combined pair fails either at
+# load time naming a variable, or mid-action with
+#   (Exit 127): <target>_MatlabCodegen.cmd failed
+# which names neither config, so the cause is invisible from the error. The combination
+# that fails most quietly is a local lane left active alongside a remote one: exec
+# platforms accumulate, the local platform lands ahead of the container ones and wins, and
+# the "remote" build runs everything locally while still reporting green.
+#
+# Details: docs/toolchains.md (configs, caching), docs/credentials.md (licensing).
+
+# ============================================================================
+# Global: corporate proxy that intercepts TLS
+# ============================================================================
+# Try this FIRST if dependency fetching fails. Behind a TLS-intercepting proxy every Bazel
+# Central Registry fetch dies with
+#   certificate_unknown ... PKIX path building failed
+# even when the intercepting CA is trusted by the OS, because Bazel's embedded JVM does not
+# read the OS trust store. On Windows, `curl` succeeding against the same URL while Bazel
+# fails is the signature. A native bazel.exe can also silently return nothing from
+# `rdeps(//...)` rather than reporting the fetch failure.
+#
+# A STARTUP option, so it CANNOT be scoped to a --config — uncommenting applies it to every
+# lane in this file, and editing it restarts the Bazel server.
+#
+#   *** THE VALUE IS PLATFORM-SPECIFIC AND CANNOT BE SCOPED AWAY. ***
+#   `Windows-ROOT` is not a keystore type a Linux JVM can load. If the same checkout is
+#   driven from both a native Windows client and WSL/Linux, this line has to be commented
+#   out for the Linux runs — a --config cannot undo a startup option.
+#
+# startup --host_jvm_args=-Djavax.net.ssl.trustStoreType=Windows-ROOT
+
+# ============================================================================
+# Global: what MATLAB toolchain resolution requires
+# ============================================================================
+# Read this before the lanes: every one of them fails the same way if the pieces disagree.
+#
+#   ERROR: No matching toolchains found for @@rules_matlab+//matlab:toolchain_type
+#
+# That message names no release and no platform, so it reads like a missing registration.
+# It is almost always a RELEASE MISMATCH. Three things must agree:
+#
+#   1. matlab.toolchain(release = "...")           in MODULE.bazel
+#   2. the `release` on the exec platform          in platforms.bzl
+#   3. the MATLAB that MATLAB_LAUNCH_CMD starts    in the lane you selected
+#
+# Bazel checks 1 against 2 and fails as above. NOTHING checks 3 — point the launcher at a
+# different installed release and the build runs happily under the wrong MATLAB.
+#
+# A named, release-bearing exec platform is mandatory: the default host platform declares
+# no release, so `bazel build` with no --extra_execution_platforms always fails this way.
+# Every lane below therefore sets both --extra_execution_platforms and --host_platform.
+
+# ============================================================================
+# Global: keep a client-side MATLAB out of X11 (Linux/WSL)
+# ============================================================================
+# Without this, `bazel run` / `bazel test` can hang with no output after
+# `INFO: Running command line: ...` while MATLAB waits on X11. Must be an explicit
+# empty value — the name-only `--run_env=DISPLAY` form inherits and changes nothing.
+#
+# ADDING THE `test` LINE TO AN EXISTING SETUP RE-RUNS EVERY TEST ONCE. --test_env is part
+# of a test's action key, so previously cached PASSes are invalidated. Expect one full
+# (slow) test round after introducing it; it is not a sign anything broke.
+run  --run_env=DISPLAY=
+test --test_env=DISPLAY=
+
+# ============================================================================
+# Global: print the command line of every action that EXECUTES
+# ============================================================================
+# Only executed actions print, so silence on an incremental build means "cache hit".
+# For whole-build routing use --execution_log_json_file instead.
+#
+# It prints each action's ENVIRONMENT too. Remove this line before adding any
+# --action_env=MLM_LICENSE_TOKEN or --test_env=MLM_LICENSE_TOKEN.
+build --subcommands=pretty_print
+
+# ============================================================================
+# linux_host_sandbox — Linux/WSL, native MATLAB (no Docker), sandboxed
+# ============================================================================
+# The toolchain resolves only against a platform declaring its matlab_version;
+# //:matlab_local_platform carries release=R2026a and no container image.
+common:linux_host_sandbox --extra_execution_platforms=//:matlab_local_platform
+common:linux_host_sandbox --host_platform=//:matlab_local_platform
+#
+# `matlab-batch` or `matlab` — the launcher decides by base name. Must be --repo_env,
+# not --action_env. Use an ABSOLUTE path if the bare name will not resolve in an
+# action's stripped PATH.
+common:linux_host_sandbox --repo_env=MATLAB_LAUNCH_CMD=matlab
+#
+# Fail loudly if no sandbox strategy is available.
+build:linux_host_sandbox --spawn_strategy=sandboxed
+#
+# Cap concurrent MATLABs; each codegen action is a full MATLAB startup. Lower it if you
+# hit an `OMP: Error #15` abort. Tests come out of a separate budget.
+build:linux_host_sandbox --jobs=4
+test:linux_host_sandbox --local_test_jobs=2
+#
+# Suppress the bazel-* convenience symlinks. Uncomment whenever a WSL client shares
+# this checkout with a native bazel.exe, or bazel.exe aborts on `Cannot read link`.
+#
+# COST OF THE LINE: no bazel-bin/bazel-out/bazel-testlogs paths in the workspace, so any
+# instruction that reads an output via `bazel-bin/...` stops working — use
+# `bazel info bazel-bin` instead. Enabling it later also LEAVES BEHIND the symlinks
+# already created, which then go stale rather than being removed; delete them by hand.
+# bazel-* is gitignored, so `git status` shows none of this.
+# common:linux_host_sandbox --symlink_prefix=/
+#
+# Licensing: simplest with an installed license (license.lic in the MATLAB root, or a
+# network license manager). Nothing to wire.
+
+# ============================================================================
+# linux_docker_sandbox — Linux/WSL, local-docker dev mode, sandboxed
+# ============================================================================
+# MATLAB runs via `docker run` against the pinned image; only the launcher runs here.
+common:linux_docker_sandbox --extra_execution_platforms=//:matlab_local_platform
+common:linux_docker_sandbox --host_platform=//:matlab_local_platform
+common:linux_docker_sandbox --repo_env=MATLAB_LOCAL_DOCKER=1
+#
+# Enforce declared inputs on this lane. Set this ONLY for a dockerd on this Linux host
+# or inside this WSL distro; leave it off for a daemon reached over TCP, or for Docker
+# Desktop unless the output base is in a shared folder.
+# Sandboxing only: caching is unaffected, and remote EXECUTION is never available in
+# local-docker mode either way.
+common:linux_docker_sandbox --repo_env=MATLAB_LOCAL_DOCKER_SANDBOX=1
+#
+# Optional guard: turns a lost sandbox into an error instead of a silent fall back to
+# `local`. Omitting these changes nothing while everything is right.
+build:linux_docker_sandbox --strategy=MatlabBuild=linux-sandbox
+build:linux_docker_sandbox --strategy=MatlabCodegen=linux-sandbox
+#
+# To go unsandboxed for one command, append flags rather than editing this file:
+#   bazel build //... --strategy=MatlabBuild=local --strategy=MatlabCodegen=local
+#
+# No --jobs line: this lane needs no build cap. Tests still do — --jobs does not bound
+# them, and uncapped they starve each other into their timeouts.
+test:linux_docker_sandbox --local_test_jobs=3
+#
+# Same reason as under linux_host_sandbox above.
+# common:linux_docker_sandbox --symlink_prefix=/
+#
+# The image `docker run` uses. Wins over matlab.toolchain(local_docker_image = …) in
+# MODULE.bazel. Must be digest-pinned.
+#
+# LEFT COMMENTED ON PURPOSE — fill it in rather than editing a placeholder. With no image
+# at all, selecting this lane fails immediately and the error names both ways to fix it:
+#   MATLAB_LOCAL_DOCKER=1 but no local-docker image for release 'RXXXXx'. Set
+#   matlab.toolchain(local_docker_image = ...) for it, or
+#   --repo_env=MATLAB_LOCAL_DOCKER_IMAGE=<digest-pinned reference>
+# An unreplaced placeholder digest instead gets all the way into `docker run` and fails
+# there as an image-pull error, which reads like a registry or credentials problem.
+#
+# A registry reference (<registry>/<repo>@sha256:<digest>) or, for an image built locally
+# and never pushed, the local image id from:
+#   docker image inspect --format '{{.Id}}' <tag>
+# common:linux_docker_sandbox --repo_env=MATLAB_LOCAL_DOCKER_IMAGE=<registry>/<repo>@sha256:<digest>
+#
+# ABSOLUTE path to a gitignored Docker --env-file holding your batch-license token:
+#     MLM_LICENSE_TOKEN=<email>::allReleases::<token>
+# Absolute because `docker run --env-file` resolves it against the runtime cwd. This is
+# the safe default: only the path enters the build graph, never the token value.
+#
+# For matlab_run/tests only, you may ALSO forward a name-only token:
+# `test:linux_docker_sandbox --test_env=MLM_LICENSE_TOKEN`.
+#
+#   *** WARNING: never combine that forward with a cache. ***
+#   With --disk_cache, --remote_cache or --remote_executor, Bazel resolves the value
+#   client-side and writes your token into the cache in PLAINTEXT. Keep the forward
+#   scoped to a LOCAL config, and never write a bare `test --test_env=...` line.
+#   Details: docs/credentials.md.
+common:linux_docker_sandbox --repo_env=MATLAB_LOCAL_DOCKER_ENV_FILE=/abs/path/to/.env.local
+#
+# Alternative to a batch token: a license file / network manager (port@host). A batch
+# token wins if both are set.
+# common:linux_docker_sandbox --repo_env=MATLAB_LOCAL_DOCKER_LICENSE_FILE=/abs/path/to/license.dat
+#
+# ONLY for a dynamicUser image. See tools/docker/README.md.
+# common:linux_docker_sandbox --repo_env=MATLAB_LOCAL_DOCKER_DYNAMIC_USER=1
+
+# ============================================================================
+# win_host — Windows, native MATLAB (no Docker). Cannot be sandboxed.
+# ============================================================================
+# The Windows platform selects the PowerShell launcher and a `.cmd` wrapper `bazel run`
+# can exec (a raw .sh fails with error 193).
+common:win_host --extra_execution_platforms=//:matlab_local_windows_platform
+common:win_host --host_platform=//:matlab_local_windows_platform
+common:win_host --repo_env=MATLAB_LAUNCH_CMD="C:/Program Files/MATLAB/R2026a/bin/matlab.exe"
+#
+# That install must carry the products your targets invoke; nothing in tools/ provisions a
+# native-Windows install the way install-matlab-wsl.sh and the docker image scripts do for
+# their lanes. `bazel run //:MATLAB_version --config=win_host` lists what it has, and
+# docs/toolchains.md#products-on-a-native-windows-host has the mpm command.
+#
+# Cap concurrent MATLABs. Beyond memory, enough simultaneous startups make some fail to
+# reach the licensing service (`error 5001`) before the model even loads.
+build:win_host --jobs=4
+test:win_host --local_test_jobs=2
+#
+# Not every MATLAB startup failure on this lane is deterministic. A target that dies with a
+# cryptic startup/IPC message rather than a model or Model Advisor finding — for example
+#   Invalid message - buffer too small 0 < 8
+#   ERROR: MATLAB error Exit Status: 0x00000001
+# has been seen to pass unchanged on re-run. Re-run the single target with
+# --nocache_test_results before investigating the model.
+#
+# GIT BASH USERS: the MSYS layer rewrites a leading `//` as a path, so an explicit label
+# like `//test:foo` arrives as `/test:foo` and Bazel rejects it with
+#   ERROR: invalid package name '/test': package names may not start with '/'
+# `//...` is unaffected. Prefix the command with MSYS_NO_PATHCONV=1, or use a relative
+# label (`test:foo`). PowerShell and cmd.exe do not have this problem.
+#
+# Suppress the bazel-* convenience symlinks, the mirror image of the line under
+# linux_host_sandbox. Uncomment whenever a WSL client shares this checkout: a Windows run
+# writes them as NTFS junctions, WSL2 follows reparse points, and the next WSL `//...`
+# fails at package loading with `infinite symlink expansion` naming an unrelated repo.
+# common:win_host --symlink_prefix=/
+#
+# Behind a TLS-intercepting corporate proxy, see the "Global: corporate proxy that
+# intercepts TLS" section near the top of this file. It lives there rather than here
+# because it is a STARTUP option and cannot be scoped to this (or any) --config.
+
+# ============================================================================
+# win_docker — Windows host drives the Linux image via `docker run`
+# ============================================================================
+# Point MATLAB_LOCAL_DOCKER_IMAGE at an image in the daemon your native `docker` talks
+# to — Docker Desktop and a WSL Docker CE install are different daemons, and the same
+# tag has a different local id in each.
+common:win_docker --extra_execution_platforms=//:matlab_local_windows_platform
+common:win_docker --host_platform=//:matlab_local_windows_platform
+common:win_docker --repo_env=MATLAB_LOCAL_DOCKER=1
+# Commented for the same reason as the Linux lane above: a missing image fails immediately
+# and names the fix, an unreplaced placeholder fails later as an image-pull error.
+# common:win_docker --repo_env=MATLAB_LOCAL_DOCKER_IMAGE=<registry>/<repo>@sha256:<digest>
+# Give the --env-file a Windows path here.
+common:win_docker --repo_env=MATLAB_LOCAL_DOCKER_ENV_FILE=D:/abs/path/to/.env.local
+# common:win_docker --repo_env=MATLAB_LOCAL_DOCKER_LICENSE_FILE=D:/abs/path/to/license.dat
+#
+# Tests need a cap here too — --jobs does not bound them, and this is the slowest lane,
+# so uncapped they starve each other into their timeouts.
+test:win_docker --local_test_jobs=3
+#
+# Lane-wide headroom for any test that declares no `timeout` attr. The four slots are
+# short,moderate,long,eternal and -1 keeps that slot's default, so this raises only
+# `moderate` (300s) — the bucket an undeclared timeout falls into.
+#
+# KEEP THE FOUR-SLOT FORM. A bare `--test_timeout=900` overrides every test including the
+# ones that declare a timeout, so it SHRINKS anything declaring `eternal` (3600s) down to
+# 900s. Prefer a `timeout` attr on a target that is slow everywhere; use this flag only for
+# margin on one slow lane.
+test:win_docker --test_timeout=-1,900,-1,-1
+#
+# Same cross-environment reason as under win_host above.
+# common:win_docker --symlink_prefix=/
+#
+# Dynamic-user mode is a no-op on Windows, so there is no DYNAMIC_USER line here.
+
+# ============================================================================
+# remote — a shared Buildbarn cluster. RUN FROM A LINUX/WSL CLIENT.
+# ============================================================================
+# The committed `.bazelrc` declares both exec platforms (generic FIRST — the order is
+# load-bearing) and the host platform. Everything below is the per-site part. Do NOT
+# restate --extra_execution_platforms: it accumulates instead of overriding.
+#
+# From Windows, drive this through WSL. A target that links C/C++ fails toolchain
+# resolution on a native-Windows client.
+#
+# LICENSING IS WORKER-SIDE: the token comes from the executor's secret store, injected
+# after the action is hashed. Forward nothing from the client — not even the name-only
+# `--test_env=MLM_LICENSE_TOKEN`. See docs/credentials.md.
+#
+# The endpoint. Reach the FRONTEND, not the scheduler. Through
+# `kubectl -n buildbarn port-forward svc/bb-frontend 8980:8980` that is localhost.
+# common:remote --remote_executor=grpc://localhost:8980
+#
+# Already Bazel's default; stated because on fallback a remote failure runs locally and
+# goes green.
+# common:remote --remote_local_fallback=false
+#
+# The two images the workers run; platforms.bzl ships placeholders. A routing executor
+# compares `container-image` byte for byte, so a mismatch queues forever under "No
+# workers exist for ... platform". Re-copy both whenever the workers are re-pinned.
+# common:remote --repo_env=MATLAB_CONTAINER_IMAGE=<registry>/<repo>@sha256:<digest>
+# common:remote --repo_env=GENERIC_CONTAINER_IMAGE=<registry>/<repo>@sha256:<digest>
+#
+# Your client's gcc MAJOR version must match the cc-runner image. No --extra_toolchains line
+# is needed, but C++ toolchain DETECTION RUNS ON THE CLIENT, and the absolute paths it records
+# are used verbatim on the worker — version-numbered include dirs (/usr/include/c++/NN)
+# included. So the client distro and the cc-runner image have to agree; cc-runner.Dockerfile
+# asserts the image's half at docker-build time. Read back what this client recorded:
+#   cat "$(bazel info output_base)/external/rules_cc++cc_configure_extension+local_config_cc/builtin_include_directory_paths"
+# Bazel cannot check the pairing. A mismatch surfaces as a missing header inside a remote
+# action, or as `absolute path inclusion(s) found in rule '//pkg:target'` — which names the
+# rule, so it reads as a bad #include in code you never touched.
+#
+# If your distro's default gcc is a different major (Debian 13 ships gcc 14), install the
+# image's alongside it (`apt-get install gcc-13 g++-13`, both) and detect from that one.
+# Changing CC regenerates the toolchain; the image has /usr/bin/gcc-13 too.
+# common:remote --repo_env=CC=/usr/bin/gcc-13
+#
+# How the MATLAB image starts MATLAB.
+# common:remote --repo_env=MATLAB_LAUNCH_CMD=matlab-batch
+#
+# Per-RPC deadline. Bazel's 60s default is far short of a cold MATLAB action through a
+# port-forward, and the timeout error names the artifact, not the deadline.
+# common:remote --remote_timeout=3600s
+#
+# Same symlink reason as under linux_host_sandbox above.
+# common:remote --symlink_prefix=/
+#
+# Clear any ambient local-docker mode. Load-bearing: a --config cannot undo a repo_env,
+# and if local-docker resolves, those actions are tagged no-remote-exec and nothing
+# dispatches — every action reports "internal", which reads as a dead cluster.
+# common:remote --repo_env=MATLAB_LOCAL_DOCKER=
+# common:remote --repo_env=MATLAB_LOCAL_DOCKER_IMAGE=
+# common:remote --repo_env=MATLAB_LOCAL_DOCKER_ENV_FILE=
+# common:remote --repo_env=MATLAB_LOCAL_DOCKER_LICENSE_FILE=
+# common:remote --repo_env=MATLAB_LOCAL_DOCKER_DYNAMIC_USER=
+# common:remote --repo_env=MATLAB_LOCAL_DOCKER_SANDBOX=
+#
+# The clears do NOT make it safe to leave `common --config=<a local config>` active at
+# the bottom of this file: exec platforms accumulate, so a local one joins the list
+# ahead of the container ones and wins. Comment that line out while using remote.
+#
+# ---- Opt-in diagnostics, off by default -------------------------------------
+# Bypass the remote cache so the action re-executes; a cache hit emits no runner=remote
+# record. Pair with `bazel clean`, which clears the local action cache.
+# common:remote --noremote_accept_cached
+#
+# Per-action runner and exec properties — the only way to see which image each action
+# landed on:
+#   grep -nE '"(mnemonic|runner)"|container-image' /tmp/rbe-exec.log.json
+# common:remote --execution_log_json_file=/tmp/rbe-exec.log.json
+
+# ============================================================================
+# remote_minikube — local Minikube + Buildbarn smoke test. LINUX/WSL CLIENT.
+# ============================================================================
+# Worker side lives in `tools/minikube-buildbarn/`. Bring it up with:
+#   powershell -ExecutionPolicy Bypass -File ..\tools\minikube-buildbarn\minikube-buildbarn.ps1 -Action deploy
+#   powershell -ExecutionPolicy Bypass -File ..\tools\minikube-buildbarn\minikube-buildbarn.ps1 -Action port-forward
+#
+# Minikube may be driven from PowerShell, but BAZEL must run from Linux/WSL. NOT
+# interchangeable with `remote`, and selecting both accumulates exec platforms:
+#   * ONE exec platform, the MATLAB one, and it is --host_platform too — the runner
+#     image carries the compiler as well.
+#   * MATLAB starts through a wrapper the deploy script installs in the runner pod.
+#   * The image is a LOCAL image ID rather than a registry digest.
+#
+# Licensing is worker-side here too: the deploy script injects the `matlab-license`
+# secret into the runner pod. Do NOT set MLM_LICENSE_TOKEN here.
+common:remote_minikube --repo_env=MATLAB_LAUNCH_CMD=/opt/rules_matlab/bin/matlab-batch-wrapper.sh
+# The image the workers advertise. Nothing pulls it; the scheduler matches
+# `container-image` as an opaque string, so the SAME value must reach the deploy script
+# (-MatlabImage / --matlab-image). A mismatch queues forever rather than failing. Read
+# the id from the same daemon Minikube uses:
+#   docker image inspect --format '{{.Id}}' matlab-toolchain:r2026a
+# common:remote_minikube --repo_env=MATLAB_CONTAINER_IMAGE=sha256:<local-image-id>
+# --incompatible_strict_action_env fixes the action environment, so a non-MATLAB action
+# gets the PATH named here, not the runner image's.
+common:remote_minikube --action_env=PATH=/usr/bin:/bin
+# The C++ toolchain is detected from THIS client's gcc and run against the runner image's
+# (gcc 13), so the two majors must match — the same rule as under `remote` above. On a
+# distro whose default differs, install gcc-13 and g++-13 and detect from them:
+# common:remote_minikube --repo_env=CC=/usr/bin/gcc-13
+# common:remote_minikube --symlink_prefix=/
+build:remote_minikube --extra_execution_platforms=//:matlab_container_platform
+build:remote_minikube --host_platform=//:matlab_container_platform
+build:remote_minikube --remote_executor=grpc://localhost:8980
+build:remote_minikube --remote_local_fallback=false
+
+# ============================================================================
+# Optional: caching (applies to every config, so not scoped to one)
+# ============================================================================
+# A local directory Bazel reuses across builds — stops MATLAB re-running for unchanged
+# models. Created on first use. Use a NATIVE path on Windows (d:/...), not /d/....
+# build --disk_cache=<abs-path>/bzlcache
+#
+# A remote cache. Serves the MATLAB actions on every config. Needs a server (see
+# docs/toolchains.md#cache-commands); point at the gRPC port, not the HTTP one.
+# A hit across MACHINES also needs the action keys to agree:
+# docs/toolchains.md#a-shared-remote-cache-needs-agreeing-paths.
+# build --remote_cache=grpc://localhost:9093
+#
+# Add this on a lane that does NOT enforce declared inputs (both win_* configs, or any
+# --strategy=Matlab*=local run) to read the cache without publishing to it:
+# docs/toolchains.md#sharing-a-cache-from-a-lane-that-does-not-enforce
+# build --noremote_upload_local_results
+
+# ============================================================================
+# Optional: make one config the default (no --config needed)
+# ============================================================================
+# Uncomment EXACTLY ONE. This is the switch for changing lanes: as noted at the top,
+# passing a different --config on the command line combines with this rather than
+# overriding it, so switching means editing here.
+#
+# Comment it out entirely before using `remote` or `remote_minikube` — a local lane left
+# active contributes an exec platform that wins over the container ones, and the remote
+# build then runs locally while still reporting green.
+# common --config=linux_host_sandbox
+# common --config=linux_docker_sandbox
+# common --config=win_host
+# common --config=win_docker
+# common --config=remote
+# common --config=remote_minikube

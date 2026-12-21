@@ -1,0 +1,29 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# BCR presubmit: the checks the Bazel Central Registry runs against a submitted
+# version. These build the example consumer with the pinned Bazel version to
+# prove the published archive is self-contained and consumable.
+bcr_test_module:
+  module_path: "examples"
+  matrix:
+    platform:
+      - debian10
+      - ubuntu2004
+    bazel:
+      - 8.x
+  tasks:
+    run_tests:
+      name: "Build example consumer"
+      platform: ${{ platform }}
+      bazel: ${{ bazel }}
+      # The MATLAB toolchain is version-gated, so a matlab_run target only
+      # resolves against a release-bearing exec platform. This proves the
+      # published archive is consumable end-to-end (dependency resolution +
+      # toolchain resolution + wrapper generation). Running the target would
+      # additionally need a real MATLAB image + license, which the registry
+      # cannot provide, so we build rather than run.
+      build_flags:
+        - "--extra_execution_platforms=//:matlab_container_platform"
+        - "--host_platform=//:matlab_container_platform"
+      build_targets:
+        - "//..."

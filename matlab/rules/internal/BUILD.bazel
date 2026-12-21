@@ -1,0 +1,38 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# Internal implementation helpers shared across the MATLAB rules. Not part of the
+# public API — load only from //matlab/rules/*.bzl.
+exports_files(
+    [
+        "action.bzl",
+        "cfg.bzl",
+        "deps_names.bzl",
+        "facts_gate.bzl",
+        "facts_name.bzl",
+        "launcher.bzl",
+        "location.bzl",
+        "model_path.bzl",
+        "project.bzl",
+        "runfiles.bzl",
+        "setup.bzl",
+        "stale_facts.bzl",
+        "suffixes.bzl",
+        "windows.bzl",
+    ],
+    visibility = ["//matlab/rules:__subpackages__"],
+)
+
+# Which OS will RUN the action? Bazel has no Starlark API for the exec platform, so a rule
+# picking a launcher — or emitting either a Windows `.cmd` or a POSIX `.sh` — reads the
+# answer off the extension of whichever marker this `select()` picks. REACH IT ONLY THROUGH
+# an attribute with `cfg = "exec"` (`launcher.bzl`'s `EXEC_OS_ATTR`); a `select()` on an
+# ordinary attribute resolves against the TARGET platform, which is wrong exactly where the
+# two differ. See `launcher.bzl`.
+filegroup(
+    name = "exec_os",
+    srcs = select({
+        "@platforms//os:windows": ["exec_os.windows"],
+        "//conditions:default": ["exec_os.posix"],
+    }),
+    visibility = ["//matlab/rules:__subpackages__"],
+)

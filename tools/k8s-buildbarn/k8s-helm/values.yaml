@@ -1,0 +1,369 @@
+# Copyright 2024-2026 The MathWorks, Inc.
+#
+# THE FILE YOU EDIT. Copy the keys you want to change into your own file and pass it with
+# --values; Helm merges it over these defaults.
+#
+#   helm install farm tools/k8s-buildbarn/k8s-helm/ --namespace buildbarn --values my-values.yaml
+#
+# To see what would be sent to the cluster:
+#
+#   helm template farm tools/k8s-buildbarn/k8s-helm/ --values my-values.yaml
+#
+# The namespace is `--namespace`, not a value here. Install one release per namespace: object
+# names are fixed rather than release-prefixed, so two releases in one namespace collide.
+
+# ============================================================================
+# The two images your actions execute in
+# ============================================================================
+# BY DIGEST, NEVER BY TAG. These strings are also the routing keys the scheduler matches a
+# client's request against, as opaque text.
+#
+# Push first, then ask the registry what it stored:
+#   docker inspect --format='{{index .RepoDigests 0}}' <your-registry>/matlab-toolchain:<release>
+images:
+  matlab: <your-registry>/matlab-toolchain@sha256:<digest>
+  cc: <your-registry>/cc-runner@sha256:<digest>
+
+# The Secret holding your registry credential, used by both worker pools. Only the two
+# images above come from your registry; every Buildbarn image is public on ghcr.io.
+#
+# If your registry needs no credential, leave this and never create the Secret — a named
+# imagePullSecret that does not exist is ignored when the pull succeeds without it. Set it
+# to "" to omit the field entirely.
+imagePullSecret: registry-pull
+
+# The Secret holding MLM_LICENSE_TOKEN, mounted as environment variables on the `worker`
+# container of every pool whose `licensed:` is true. See docs/licensing.md for what a
+# batch licensing token is; the README covers creating the Secret.
+licenseSecret: matlab-license
+
+# ============================================================================
+# The worker pools
+# ============================================================================
+# ONE ENTRY PER POOL. Each entry becomes a Deployment named `<key>-worker`, a worker
+# configuration, a predeclared platform queue on the scheduler, and an autoscaler node
+# group. Removing an entry removes all four; do not leave a predeclared queue behind that no
+# worker can serve, or builds hang instead of failing.
+#
+# If your consumers never compile the generated code, delete the `cc` entry.
+workers:
+  matlab:
+    # Which entry in `images:` above this pool's slots run.
+    image: matlab
+
+    # Starting replicas with the autoscaler on, fixed replicas with it off. Capacity is
+    # replicas x slotsPerPod.
+    replicas: 2
+
+    # HOW MANY ACTIONS ONE POD RUNS AT ONCE. A slot is a runner container plus a private
+    # /tmp volume; the chart renders both and the matching worker configuration.
+    #
+    # PREFER 1 AND TAKE CAPACITY FROM REPLICAS. A pod's resource request is the SUM of its
+    # slots and the kube-scheduler places whole pods, so bigger pods pack worse.
+    slotsPerPod: 1
+
+    # Prefixes this pool's slot ids, so they read `0, 1, 2` here and `cc0, cc1` in the
+    # generic pool. Only has to be unique within a pod.
+    slotPrefix: ""
+
+    # The first slot's diagnostics port; later slots take the next ports up. Containers in
+    # a pod share a network namespace, so this range must not collide with 9980 (the
+    # worker's own) or with another pool's range.
+    diagPortBase: 9981
+
+    # WHETHER THE LICENSE SECRET REACHES THIS POOL. With true, `licenseSecret` above is
+    # mounted on the pod's `worker` container and the token is placed into every action's
+    # environment. With false, the Secret is not mounted and the rendered configuration
+    # contains no reference to the token.
+    licensed: true
+
+    # Extra environment variables placed into every action this pool runs. An action
+    # inherits nothing from its container, so the image's own `ENV` never arrives.
+    #
+    # HOME IS REQUIRED. MATLAB derives its userpath from $HOME/Documents at startup;
+    # without this every action prints
+    #   Warning: Unable to locate a personal folder for $documents/MATLAB.
+    # Point it at a directory the image pre-creates and the runner's UID can write. The
+    # images from tools/docker/ pre-create /home/matlab.
+    actionEnv:
+      HOME: /home/matlab
+
+    # PER SLOT, summed by Kubernetes into the pod's request. Size it from your own
+    # codegen actions' peak memory.
+    #
+    # REQUESTS ARE MANDATORY — the chart refuses to render a pool without them. They are
+    # what makes the kube-scheduler spread worker pods, and Pending pods are the only
+    # input a cluster autoscaler has.
+    #
+    # DO NOT ADD LIMITS. A memory limit's kill takes bb_runner with it and fails every
+    # action in that slot, where the kernel's OOM killer would have taken only the largest
+    # MATLAB process.
+    resources:
+      requests:
+        memory: 3Gi
+        cpu: "1"
+
+    # THE PER-SLOT INPUT CACHE — the hardlink cache for action inputs, on the pod's
+    # ephemeral node disk.
+    #
+    # IT MUST BE LARGER THAN ONE ACTION'S INPUT SET. The two limits are an AND: whichever
+    # is reached first evicts. Undersized, every action pays a complete re-fetch and
+    # nothing reports an error.
+    #
+    # No pod requests this disk, so it is a shared budget: check that (pods per node) x
+    # (cache size + build directory) fits your node's allocatable ephemeral storage.
+    cache:
+      sizeMiB: 2048
+      fileCount: 10000
+
+    # Bounds for the optional autoscaler below; ignored when `autoscaler.enabled` is false.
+    # minReplicas may be 0, which works because the scheduler predeclares this pool's
+    # queue.
+    autoscaling:
+      minReplicas: 1
+      maxReplicas: 8
+
+  cc:
+    # The generic pool: where the C/C++ compiler and linker run on the code MATLAB
+    # generated. Same shape as the MATLAB pool; only the fields that differ are commented.
+    image: cc
+    replicas: 2
+    slotsPerPod: 1
+    slotPrefix: cc
+    diagPortBase: 9991
+
+    # No license Secret, and no mention of the token in this pool's rendered configuration.
+    licensed: false
+    actionEnv: {}
+
+    # Generic compiles are small, so these pods pack many to a node.
+    resources:
+      requests:
+        memory: 256Mi
+        cpu: 500m
+
+    # Smaller than MATLAB's: a generic action stages a translation unit and its headers.
+    cache:
+      sizeMiB: 1024
+      fileCount: 10000
+
+    autoscaling:
+      minReplicas: 1
+      maxReplicas: 8
+
+# ============================================================================
+# Where workers run
+# ============================================================================
+# WORKERS BELONG ON THEIR OWN NODE POOL. The label keeps workers off your control-plane
+# nodes; the matching taint keeps bb-storage, bb-scheduler and bb-frontend off the worker
+# nodes, so worker-pool scale-in cannot evict the cache or the queue.
+#
+# Label and taint your pool with this key and value before installing, or change them here
+# to match what you already use:
+#   kubectl label nodes -l <your-pool-selector> rules-matlab.io/pool=workers
+#   kubectl taint nodes -l <your-pool-selector> rules-matlab.io/pool=workers:NoSchedule
+#
+# With no separate pool, set `enabled: false` — and then do not enable cluster autoscaling,
+# since nothing keeps scale-in away from your cache.
+#
+# Pending worker pods are expected with the pool scaled to zero.
+workerNodePool:
+  enabled: true
+  key: rules-matlab.io/pool
+  value: workers
+
+# ============================================================================
+# Execution limits
+# ============================================================================
+execution:
+  # Reaches all four component configs. A message larger than this is rejected, and a limit
+  # that differs between two hops fails at whichever hop is smaller.
+  maximumMessageSizeMiB: 16
+
+  # The scheduler's timeout when a client asks for none, in seconds.
+  #
+  # IT ALSO SETS EVERY WORKER POD'S terminationGracePeriodSeconds, so raise the two
+  # together. A grace period shorter than the timeout SIGKILLs pods mid-action on every
+  # eviction, drain and rollout. It is a ceiling, not a delay: a worker holding nothing
+  # exits in under a second.
+  defaultTimeoutSeconds: 1800
+
+  # The ceiling a client may ask for with --remote_timeout.
+  maximumTimeoutSeconds: 7200
+
+# ============================================================================
+# The cache tier
+# ============================================================================
+storage:
+  # A BLOB MUST FIT INSIDE ONE BLOCK. The block size is not configured directly — it is the
+  # total divided by the block count — so it is set here per BLOCK and the total is computed
+  # from the four counts below.
+  #
+  # A blob larger than a block is an unsatisfiable write, reported as
+  #   java.io.IOException: Error while uploading artifact with digest '<hash>/<size>'
+  # which also covers a per-RPC timeout, so check --remote_timeout too. The README's
+  # troubleshooting table tells them apart.
+  #
+  # Pick the block size from the largest blob your workload produces. 512 MiB suits MATLAB
+  # codegen output and C/C++ objects and archives; raise it for large model trees or .mldatx
+  # files.
+  #
+  # 512 MiB x (8 + 24 + 3 + 3) = 19 GiB total, a sparse file on the node's ephemeral disk.
+  # The unwritten part costs nothing, but the node must be able to hold all of it.
+  cas:
+    blockSizeMiB: 512
+    oldBlocks: 8
+    currentBlocks: 24
+    newBlocks: 3
+    spareBlocks: 3
+
+  # A floor for scheduling, not the steady state: the blob stores are mmap'd, so resident
+  # size tracks store occupancy. Do not add a memory limit — a cgroup ceiling counts mapped
+  # file pages, so the store's own page cache would trigger an OOM kill as occupancy grew.
+  resources:
+    requests:
+      memory: 2Gi
+      cpu: 500m
+
+  # The blob stores are emptyDir, wiped when the pod restarts, so a rollout of this
+  # Deployment costs every cached result. For a persistent tier, replace these volumes with
+  # PersistentVolumeClaims and add a `persistent` block to each `local` backend in
+  # templates/storage.yaml.
+  #
+  # There is no `replicas` here and it cannot be raised: two pods behind one Service are two
+  # disjoint stores with requests round-robined between them. Shard this tier instead.
+
+scheduler:
+  resources:
+    requests:
+      memory: 256Mi
+      cpu: 200m
+  # Single replica, likewise not exposed: the queue and the worker registrations are in
+  # memory, so two pods means a worker registers with one while the frontend enqueues into
+  # the other, and both report healthy.
+
+frontend:
+  # The only component here that can be replicated: a stateless proxy, no queue and no
+  # blobs. Two pods survive a rollout, a crash and a node failure. They do not help
+  # `kubectl port-forward`, which attaches to one pod and dies with it.
+  replicas: 2
+  resources:
+    requests:
+      memory: 256Mi
+      cpu: 200m
+
+  # The Service type. ClusterIP is reachable only inside the cluster.
+  #
+  # READ THE AUTHORIZATION SECTION OF THE README BEFORE CHANGING THIS. Every Buildbarn
+  # authorizer in this chart is `allow: {}`, so anything that can reach the frontend can
+  # read the cache, write to it, and execute arbitrary actions on workers that hold your
+  # license token.
+  service:
+    type: ClusterIP
+    annotations: {}
+    # For an internal load balancer on AKS, for example:
+    #   type: LoadBalancer
+    #   annotations:
+    #     service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+
+# PodDisruptionBudgets on the three control-plane components.
+#
+# `minAvailable: 1` against a single replica makes the eviction API refuse every request, so
+# it stops `kubectl drain`, a cluster-autoscaler scale-in, and a node-image or Kubernetes
+# upgrade of that pool. It does not stop a node failure, a spot reclaim or
+# `kubectl delete pod`.
+#
+# A planned upgrade therefore needs them out of the way first. Every budget carries
+# `rules-matlab/pdb: control-plane`:
+#   kubectl -n <namespace> delete pdb -l rules-matlab/pdb=control-plane
+#   <upgrade>
+#   helm upgrade farm tools/k8s-buildbarn/k8s-helm/ --values my-values.yaml   # puts them back
+podDisruptionBudgets:
+  enabled: true
+
+# ============================================================================
+# Optional: Go profiling on the diagnostics port
+# ============================================================================
+# Every component serves Prometheus metrics on :9980 unconditionally. This adds the Go
+# pprof handlers (`/debug/pprof/…`) to that same server. Turn it on, take the profile, turn
+# it back off:
+#
+#   * These servers run `authenticationPolicy: { allow: {} }` like everything else here,
+#     :9980 is on no Service, and the chart ships no NetworkPolicy — so anything in the
+#     cluster that can route to a pod IP can reach them.
+#   * `/debug/pprof/profile` pins CPU on that component for 30s per request, and
+#     bb-scheduler is a single replica holding the queue for every build in the farm.
+#
+# pprof exposes allocation and stack profiles plus the process command line — not arbitrary
+# memory and not the environment — so it is not a disclosure path for MLM_LICENSE_TOKEN,
+# which the licensed pools hold in bb-worker's environment and never in argv.
+diagnostics:
+  enablePprof: false
+
+# ============================================================================
+# Optional: autoscaling
+# ============================================================================
+# Set either to false and the pools stay at the replica counts above.
+#
+# The autoscaler needs a Prometheus scraping the scheduler's metrics, and is silent when it
+# is missing. If you already run one, set `prometheus.enabled: false` and point
+# `autoscaler.prometheusEndpoint` at yours; all it has to scrape is the
+# `prometheus.io/scrape` pods in this namespace. With neither, the CronJob reports success
+# every minute and scales nothing.
+prometheus:
+  enabled: true
+  # These series answer "how deep is the queue right now"; the storage is an emptyDir.
+  retention: 6h
+  # The autoscaler's demand query averages over a window of these samples, so a much
+  # coarser interval blurs the burst the query is trying to see.
+  scrapeInterval: 15s
+  resources:
+    requests:
+      memory: 512Mi
+      cpu: 200m
+
+autoscaler:
+  enabled: true
+
+  # In-cluster DNS for the Prometheus above. A short name resolves in whatever namespace
+  # this pod runs in. Use a fully-qualified name for a Prometheus you already run elsewhere.
+  prometheusEndpoint: http://prometheus:9090/
+
+  # Every minute. The demand window below smooths the signal, so a faster tick only shortens
+  # the delay before a decision is acted on.
+  schedule: "* * * * *"
+
+  # AVERAGE OVER THIS WINDOW, which is the whole scaling policy: it scales on sustained
+  # demand, which is the only kind a newly started pod can still serve. Widen it to react
+  # more slowly and hold capacity longer; narrow it to react faster.
+  demandWindow: 5m
+  demandResolution: 15s
+
+  resources:
+    requests:
+      memory: 64Mi
+      cpu: 100m
+
+# ============================================================================
+# Buildbarn's own images
+# ============================================================================
+# CHANGE THESE ONLY TO MIRROR THEM, for an air-gapped or egress-restricted cluster. Nothing
+# else in this chart assumes ghcr.io.
+#
+# THE FIRST THREE MUST COME FROM ONE BUILDBARN RELEASE: bb-worker, bb-runner-installer and
+# bb-scheduler speak the worker-leasing protocol to each other and it is not versioned
+# independently of the release. bb-storage is versioned separately and serves both the
+# storage tier and the frontend.
+buildbarnImages:
+  worker: ghcr.io/buildbarn/bb-worker:20260527T162223Z-c48dcda
+  runnerInstaller: ghcr.io/buildbarn/bb-runner-installer:20260527T162223Z-c48dcda
+  scheduler: ghcr.io/buildbarn/bb-scheduler:20260527T162223Z-c48dcda
+  storage: ghcr.io/buildbarn/bb-storage:20260609T094425Z-10acc76
+  autoscaler: ghcr.io/buildbarn/bb-autoscaler:20251002T162539Z-9e8d8be
+
+# Creates each slot's build and cache directories before the worker starts. Any image with
+# a shell and `mkdir` will do.
+initImage: busybox:1.36.1
+
+# The Prometheus image, when `prometheus.enabled` is true.
+prometheusImage: quay.io/prometheus/prometheus:v3.5.5

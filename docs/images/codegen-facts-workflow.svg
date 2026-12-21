@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 The MathWorks, Inc. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -8 486 346" width="608" height="432" role="img" aria-labelledby="title desc">
+  <title id="title">Generate, review and commit the generated file list</title>
+  <desc id="desc">A model and the files it reads go into one code generation run, the only step that needs MATLAB. It produces the generated code and a facts file in the build outputs. update_facts copies the facts file into the source tree, where it is reviewed as a diff and committed. Every build re-checks it, and the C/C++ compile reads it without MATLAB.</desc>
+  <defs>
+    <style>text { font-family: "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }</style>
+        <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#123049" flood-opacity="0.18"/>
+    </filter>
+    <filter id="softStrong" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#0a3a55" flood-opacity="0.28"/>
+    </filter>
+    <linearGradient id="gAccentSoft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff1e8"/><stop offset="1" stop-color="#ffe1cd"/>
+    </linearGradient>
+    <linearGradient id="gBlue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0a8ec4"/><stop offset="1" stop-color="#005f87"/>
+    </linearGradient>
+    <linearGradient id="gGood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3aa76d"/><stop offset="1" stop-color="#248050"/>
+    </linearGradient>
+    <linearGradient id="gGoodSoft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e9f6ee"/><stop offset="1" stop-color="#d6efe0"/>
+    </linearGradient>
+    <linearGradient id="gPanel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#eef3f7"/>
+    </linearGradient>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L9,4 L0,8 Z" fill="#0076a8"/>
+    </marker>
+    <marker id="arrowAccent" markerWidth="12" markerHeight="12" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L9,4 L0,8 Z" fill="#e97132"/>
+    </marker>
+    <marker id="arrowGreen" markerWidth="12" markerHeight="12" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L9,4 L0,8 Z" fill="#2e8b57"/>
+    </marker>
+    <symbol id="ic-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M11 10.27 7 3.34"/><path d="m11 13.73-4 6.93"/><path d="M12 22v-2"/>
+      <path d="M12 2v2"/><path d="M14 12h8"/><path d="m17 20.66-1-1.73"/>
+      <path d="m17 3.34-1 1.73"/><path d="M2 12h2"/><path d="m20.66 17-1.73-1"/>
+      <path d="m20.66 7-1.73 1"/><path d="m3.34 17 1.73-1"/><path d="m3.34 7 1.73 1"/>
+      <circle cx="12" cy="12" r="2"/><circle cx="12" cy="12" r="8"/>
+    </symbol>
+    <symbol id="ic-fingerprint" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/>
+      <path d="M14 13.12c0 2.38 0 6.38-1 8.88"/>
+      <path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/>
+      <path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/>
+      <path d="M21.8 16c.2-2 .131-5.354 0-6"/>
+      <path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/>
+      <path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/>
+    </symbol>
+  </defs>
+  <rect x="-6" y="-8" width="486" height="346" rx="12" fill="#ffffff"/>
+
+          <!-- model + declared files -->
+          <g filter="url(#soft)"><rect x="90" y="8" width="240" height="52" rx="12" fill="url(#gPanel)" stroke="#c4d0da"/></g>
+          <text x="210" y="30" text-anchor="middle" font-size="13" font-weight="700" fill="#1b2733">Model + the files it reads</text>
+          <text x="210" y="48" text-anchor="middle" font-size="10.5" fill="#5a6b7b">declared once, in the build file</text>
+          <line x1="210" y1="60" x2="210" y2="82" stroke="#0076a8" stroke-width="2.5" marker-end="url(#arrow)"/>
+          <!-- one codegen run -->
+          <g filter="url(#softStrong)"><rect x="66" y="84" width="288" height="52" rx="13" fill="url(#gBlue)"/></g>
+          <use href="#ic-cog" x="84" y="97" width="26" height="26" style="color:#cbe9f6"/>
+          <text x="232" y="106" text-anchor="middle" fill="#fff" font-size="13" font-weight="700">One code generation run</text>
+          <text x="232" y="124" text-anchor="middle" fill="#cbe9f6" font-size="10.5">the only step that needs MATLAB</text>
+          <line x1="150" y1="136" x2="108" y2="164" stroke="#0076a8" stroke-width="2.5" marker-end="url(#arrow)"/>
+          <line x1="270" y1="136" x2="312" y2="164" stroke="#e97132" stroke-width="2.5" marker-end="url(#arrowAccent)"/>
+          <!-- generated code -->
+          <g filter="url(#soft)"><rect x="14" y="166" width="180" height="54" rx="12" fill="url(#gGoodSoft)" stroke="#2e8b57"/></g>
+          <text x="46" y="192" font-family="Consolas,monospace" font-size="15" fill="#2e8b57">{}</text>
+          <text x="112" y="191" text-anchor="middle" fill="#2e8b57" font-size="12" font-weight="700">Generated code</text>
+          <text x="104" y="208" text-anchor="middle" fill="#248050" font-size="10">natural layout, as-is</text>
+          <!-- facts file -->
+          <g filter="url(#soft)"><rect x="226" y="166" width="180" height="54" rx="12" fill="url(#gAccentSoft)" stroke="#e97132"/></g>
+          <use href="#ic-fingerprint" x="240" y="180" width="22" height="22" style="color:#c9631f"/>
+          <text x="326" y="188" text-anchor="middle" fill="#c9631f" font-size="12" font-weight="700">Facts file — copy 1</text>
+          <text x="326" y="205" text-anchor="middle" fill="#c9631f" font-size="10">in the build outputs</text>
+          <line x1="316" y1="220" x2="316" y2="240" stroke="#e97132" stroke-width="2.5" marker-end="url(#arrowAccent)"/>
+          <text x="324" y="235" fill="#c9631f" font-family="Consolas,monospace" font-size="8.5" font-weight="700">update_facts</text>
+          <!-- review + commit -->
+          <g filter="url(#soft)"><rect x="226" y="242" width="180" height="46" rx="12" fill="#fff" stroke="#e97132"/></g>
+          <text x="316" y="262" text-anchor="middle" fill="#c9631f" font-size="11.5" font-weight="700">Copy 2 — in the source tree</text>
+          <text x="316" y="278" text-anchor="middle" fill="#c9631f" font-size="10">reviewed as a diff, committed</text>
+          <!-- re-checked on every build (loop back up) -->
+          <path d="M406 265 C444 265 444 110 358 110" fill="none" stroke="#e97132" stroke-width="2"
+                stroke-dasharray="5 4" marker-end="url(#arrowAccent)"/>
+          <text x="456" y="188" text-anchor="middle" fill="#c9631f" font-size="9.5" font-weight="700"
+                transform="rotate(90 456 188)">re-checked every build</text>
+          <!-- committed facts feed the compile -->
+          <line x1="226" y1="265" x2="126" y2="265" stroke="#2e8b57" stroke-width="2.5" marker-end="url(#arrowGreen)"/>
+          <g filter="url(#soft)"><rect x="14" y="242" width="106" height="46" rx="12" fill="url(#gGood)"/></g>
+          <text x="67" y="262" text-anchor="middle" fill="#fff" font-size="11.5" font-weight="700">C / C++</text>
+          <text x="67" y="278" text-anchor="middle" fill="#eafff2" font-size="10">no MATLAB</text>
+  <text x="237" y="326" text-anchor="middle" font-size="11.5" fill="#5a6b7b">One MATLAB run, two products, and the facts file lands in two places.</text>
+</svg>

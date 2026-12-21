@@ -1,0 +1,95 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+bb-scheduler — accepts execution requests, queues them, and hands each one to a worker that
+advertises a matching platform.
+
+Its image references come from `images` in values.yaml, the same place the runner
+containers, the workers' advertised platforms and the autoscaler's node groups get theirs.
+
+SINGLE REPLICA, AND THE CHART DOES NOT LET YOU RAISE IT. The queue and the worker
+registrations are in memory with no durable copy, so two pods behind one Service means a
+worker registers with one while the frontend enqueues into the other: actions sit queued
+against a scheduler that has no workers, and both pods report healthy.
+*/}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bb-scheduler
+  labels:
+    app: bb-scheduler
+    {{- include "farm.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # Recreate — two live pods behind one Service is split brain.
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: bb-scheduler } }
+  template:
+    metadata:
+      labels:
+        app: bb-scheduler
+        {{- include "farm.labels" . | nindent 8 }}
+      annotations:
+        # bb-scheduler parses its jsonnet once, at startup; this is what makes an edit to it
+        # take effect.
+        checksum/config: {{ include (print $.Template.BasePath "/scheduler-config.yaml") . | sha256sum }}
+        # THE METRICS THAT DRIVE AUTOSCALING COME FROM HERE — this pod is the only source of
+        # queue depth. Removing this annotation disables autoscaling quietly: with no matching
+        # sample bb-autoscaler warns, skips the group, and the CronJob still reports success.
+        # The counters read are buildbarn_builder_in_memory_build_queue_tasks_scheduled_total
+        # and ..._tasks_executing_duration_seconds_count.
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9980"
+        prometheus.io/path: /metrics
+    spec:
+      containers:
+        - name: bb-scheduler
+          image: {{ .Values.buildbarnImages.scheduler | quote }}
+          args: ['/config/scheduler.jsonnet']
+          ports:
+            - { containerPort: 8982, name: client }
+            - { containerPort: 8983, name: worker }
+            - { containerPort: 8984, name: state }
+            - { containerPort: 7982, name: admin }
+          # The queue holds operation metadata rather than blobs, so this pod grows with queue
+          # length rather than build size. No memory limit — in-flight builds die with it.
+          resources:
+            {{- toYaml .Values.scheduler.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /config }
+      volumes:
+        - { name: config, configMap: { name: bb-scheduler-config } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bb-scheduler
+  labels:
+    app: bb-scheduler
+    {{- include "farm.labels" . | nindent 4 }}
+spec:
+  selector: { app: bb-scheduler }
+  ports:
+    - { name: client, port: 8982, targetPort: 8982 }
+    - { name: worker, port: 8983, targetPort: 8983 }
+    # TWO MORE PORTS ARE ABSENT here, though the container listens on both: :7982 (the
+    # status page) and :8984 (queue state over gRPC). Do not point Bazel at either — they
+    # serve queue state, not the Execution or Capabilities APIs. Reach them with
+    # `port-forward`, which needs no Service port:
+    #   kubectl -n <namespace> port-forward deploy/bb-scheduler 7982:7982  # status page
+    #   kubectl -n <namespace> port-forward deploy/bb-scheduler 8984:8984  # queue state
+{{- if .Values.podDisruptionBudgets.enabled }}
+---
+# Same shape as the bb-storage budget — see `podDisruptionBudgets` in values.yaml. Losing
+# bb-scheduler kills every build in flight.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bb-scheduler
+  labels:
+    rules-matlab/pdb: control-plane
+    {{- include "farm.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: bb-scheduler } }
+{{- end }}

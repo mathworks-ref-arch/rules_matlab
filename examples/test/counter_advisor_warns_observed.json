@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "model": "counter_fail",
+  "release": "R2026a",
+  "selection": "check_ids",
+  "check_ids": [
+    "mathworks.design.OptimizationSettings"
+  ],
+  "tally": {
+    "passed": 0,
+    "warning": 1,
+    "skipped": 0,
+    "error": 0,
+    "total": 1
+  },
+  "checks": [
+    {
+      "system": "counter_fail",
+      "id": "mathworks.design.OptimizationSettings",
+      "status": "warning"
+    }
+  ],
+  "observed_inputs": [
+    "test/counter_fail.slx"
+  ]
+}

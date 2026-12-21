@@ -1,0 +1,183 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+bb-autoscaler — a CronJob that reads queue depth from Prometheus and sets `replicas` on each
+worker Deployment, per pool.
+
+OPTIONAL. Set `autoscaler.enabled: false` and the pools stay at the counts in values.yaml.
+
+ONE PREREQUISITE, AND IT IS SILENT WHEN MISSING: a Prometheus scraping the scheduler's :9980.
+Enable the one in this chart, or point `autoscaler.prometheusEndpoint` at your own.
+
+There is no `checksum/config` annotation here: every tick creates a fresh pod that reads the
+current configuration, so a config edit takes effect on its own within a minute.
+*/}}
+{{- if .Values.autoscaler.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bb-autoscaler
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+---
+# Patch, on exactly the named worker Deployments, in one namespace — no create, delete or
+# read. The list is generated from `workers`.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: bb-autoscaler
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames:
+      {{- range $family, $spec := .Values.workers }}
+      - {{ $family }}-worker
+      {{- end }}
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bb-autoscaler
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: bb-autoscaler
+subjects:
+  - kind: ServiceAccount
+    name: bb-autoscaler
+    # EXPLICIT — Helm does not rewrite a namespace nested inside a subject list. Left out,
+    # this would bind to a ServiceAccount in another namespace and every tick would fail RBAC.
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bb-autoscaler-config
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+data:
+  autoscaler.jsonnet: |
+    // The platform each node group serves.
+    //
+    // THIS IS A JOIN KEY, AND IT IS EXACT. bb-autoscaler builds a key from (instance name
+    // prefix, platform, size class) twice — once from each Prometheus sample, once from each
+    // node group below — and compares them as strings. A NODE GROUP WITH NO MATCHING SAMPLE IS
+    // SKIPPED with one warning line and the CronJob still reports success, so a mismatch
+    // freezes the pool at its current size instead of failing.
+    //
+    //   * THE IMAGE DIGEST IS PART OF THE KEY, so all three copies come from one `images` entry.
+    //   * PROPERTY ORDER MATTERS: the comparison is textual, and OSFamily must come before
+    //     container-image because that is the order Bazel emits.
+    //   * Anything that ADDS a property to what Bazel requests — a target-level
+    //     exec_properties, --remote_default_exec_properties — orphans the match.
+    local containerPlatform(image) = {
+      properties: [
+        { name: 'OSFamily', value: 'Linux' },
+        { name: 'container-image', value: 'docker://' + image },
+      ],
+    };
+
+    // Outstanding actions per platform queue = scheduled minus finished-executing, i.e. queued
+    // OR currently executing. Buildbarn's in-memory queue exports no gauge, so this difference
+    // is the only demand signal available. The `sum by` is load-bearing: the two counters carry
+    // different extra labels, so without collapsing to the three key labels the match produces
+    // nothing at all. AVERAGE, NOT MAXIMUM, so a one-off spike does not scale the fleet; the
+    // window comes from `autoscaler.demandWindow` in values.yaml.
+    local demandQuery = |||
+      avg_over_time(
+        (
+            sum(buildbarn_builder_in_memory_build_queue_tasks_scheduled_total)
+            by (instance_name_prefix, platform, size_class)
+          -
+            sum(buildbarn_builder_in_memory_build_queue_tasks_executing_duration_seconds_count)
+            by (instance_name_prefix, platform, size_class)
+        )[{{ .Values.autoscaler.demandWindow }}:{{ .Values.autoscaler.demandResolution }}]
+      )
+    |||;
+
+    // workersPerCapacityUnit is SLOTS PER POD, not per node. With one slot per pod, demand maps
+    // 1:1 to replicas.
+    //
+    // minimumReplicas may be 0, but scale-to-zero needs the scheduler's predeclared queues —
+    // otherwise an idle cluster deletes its own queues and the next build fails outright
+    // instead of waiting. maximumReplicas is your cost ceiling: max replicas x slots per pod is
+    // the most actions a pool will ever run at once.
+    local workerGroup(image, slotsPerPod, deployment, minReplicas, maxReplicas) = {
+      instanceNamePrefix: '',
+      platform: containerPlatform(image),
+      sizeClass: 0,
+      workersPerCapacityUnit: slotsPerPod,
+      kubernetesDeployment: {
+        // This pod's own namespace, from the downward API. Nothing rewrites a namespace written
+        // into a ConfigMap string, so a literal here would patch Deployments in a namespace this
+        // autoscaler is not permitted to touch — or another farm's.
+        namespace: std.extVar('POD_NAMESPACE'),
+        name: deployment,
+        minimumReplicas: minReplicas,
+        maximumReplicas: maxReplicas,
+      },
+    };
+
+    {
+      // From `autoscaler.prometheusEndpoint`. A short in-cluster name resolves in whatever
+      // namespace this pod runs in.
+      prometheusEndpoint: {{ .Values.autoscaler.prometheusEndpoint | quote }},
+      prometheusQuery: demandQuery,
+      // ONE NODE GROUP PER WORKER POOL, generated from `workers`.
+      nodeGroups: [
+    {{- range $family, $spec := .Values.workers }}
+        workerGroup({{ include "farm.workerImage" (dict "root" $ "family" $family "spec" $spec) | quote }}, {{ $spec.slotsPerPod }}, '{{ $family }}-worker', {{ $spec.autoscaling.minReplicas }}, {{ $spec.autoscaling.maxReplicas }}),
+    {{- end }}
+      ],
+    }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: bb-autoscaler
+  labels:
+    app: bb-autoscaler
+    {{- include "farm.labels" . | nindent 4 }}
+spec:
+  # The demand window in the query above is what smooths the signal, so a faster tick only
+  # shortens the delay before a decision is acted on.
+  schedule: {{ .Values.autoscaler.schedule | quote }}
+  # Never two at once, and do not queue up missed runs — the next tick is a minute away.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 60
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # A run that has not finished in two minutes is stuck, not slow.
+      activeDeadlineSeconds: 120
+      # No retry. The next tick is a minute away and will read fresher data.
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app: bb-autoscaler
+            {{- include "farm.labels" . | nindent 12 }}
+        spec:
+          serviceAccountName: bb-autoscaler
+          restartPolicy: Never
+          containers:
+            - name: bb-autoscaler
+              image: {{ .Values.buildbarnImages.autoscaler | quote }}
+              args: ['/config/autoscaler.jsonnet']
+              env:
+                - name: POD_NAMESPACE
+                  valueFrom:
+                    fieldRef: { fieldPath: metadata.namespace }
+              resources:
+                {{- toYaml .Values.autoscaler.resources | nindent 16 }}
+              volumeMounts:
+                - { name: config, mountPath: /config }
+          volumes:
+            - { name: config, configMap: { name: bb-autoscaler-config } }
+{{- end }}

@@ -1,0 +1,751 @@
+function run_simulink_codegen(modelPath, outDir, factsPath, bzlPath, label, codeTarget, stagedSpec, projectPath, setupScript, modelDirs)
+%run_simulink_codegen - Generate code from a Simulink model into a Bazel tree artifact
+%   run_simulink_codegen(modelPath, outDir) runs code generation for the model at
+%   modelPath with outDir as the code generation folder, so Simulink writes DIRECTLY
+%   into outDir in its natural layout. outDir is a Bazel-declared directory (a "tree
+%   artifact"), so whatever lands there is the action's output — which is what lets one
+%   build emit a shared-utility / model-reference fan-out whose file set is not knowable
+%   up front.
+%
+%   Nothing Simulink writes is filtered, renamed or flattened: the captured tree is
+%   the build folder as Simulink produced it — <model>_<target>_rtw/, slprj/, the
+%   makefile, the build metadata, the HTML report if the model asks for one. THE
+%   MODEL'S OWN CONFIGURATION DECIDES what appears there; this runner adds no policy
+%   and never writes back to the model.
+%
+%   run_simulink_codegen(modelPath, outDir, factsPath) additionally writes a JSON
+%   document to factsPath describing the build: the preprocessor defines, the
+%   configuration tokens, the model-reference graph, and the dependency closure with
+%   every path recorded relative to a named anchor. See build_facts. The tree holds
+%   what code generation WROTE, which is not everything the generated code NEEDS —
+%   shared runtime sources (rt_nonfinite.c and friends) are referenced in place under
+%   the MATLAB installation — so the JSON records them, the defines and the include
+%   directories, and a later phase compiles the output without re-deriving any of it.
+%
+%   run_simulink_codegen(modelPath, outDir, factsPath, bzlPath, LABEL) writes those same
+%   facts a second time, to bzlPath, as a Starlark module naming LABEL in its header.
+%   That rendering is meant to be COMMITTED: whatever compiles this code needs the file
+%   list at Bazel's analysis time, before a tree artifact can be looked inside, and
+%   Starlark is the only thing Bazel can load then. Both renderings come from one struct
+%   in build_facts, so they cannot disagree.
+%
+%   THE ONE ADDITION TO THE TREE: those installation sources are copied into it under
+%   a reserved `_matlabroot/` subdirectory mirroring their matlabroot-relative layout,
+%   and the JSON reports them there with `category: "matlabroot"`. With the copy the
+%   tree is self-contained and compiling needs no MATLAB installation at all.
+%
+%   run_simulink_codegen(..., LABEL, codeTarget, stagedSpec) says which slbuild target
+%   to build and which already-generated trees to build it on top of.
+%
+%   codeTarget is 'top_model' (the default) or 'model_reference' — two different
+%   builds of the same model, not two spellings of one. A top model's code lands in
+%   <model>_<target>_rtw/ and a referenced model's in slprj/<target>/<model>/, and
+%   only the second can be consumed by another model's build.
+%
+%   stagedSpec is a ';'-separated list of directories, each one another
+%   simulink_codegen target's captured tree, in dependency-first order. Every one is
+%   COPIED into outDir before the build, so Simulink's up-to-date check finds those
+%   referenced models already generated and skips them — "Model reference code
+%   generation target for X is up to date" — and a model shared by several targets is
+%   generated once.
+%
+%   run_simulink_codegen(..., stagedSpec, projectPath) opens a MATLAB project first.
+%   projectPath is the project's .prj or matlab.toml; the project is the folder containing it.
+%   Opening it puts the project's folders on the MATLAB path, so a model resolves its
+%   data dictionary, its block libraries and the configuration set behind a
+%   Simulink.ConfigSetRef as it does in the desktop. Those lookups fail as WARNINGS, so
+%   without the project the build succeeds having generated code from a model loaded
+%   against defaults.
+%
+%   ORDER IS LOAD-BEARING. A project carries its own "Simulink cache folder" and "code
+%   generation folder" settings and APPLIES them when it opens, replacing whatever
+%   Simulink.fileGenControl held. So the project is opened BEFORE this runner pins
+%   CodeGenFolder at the declared output: the other order sends generated code to the
+%   project's own folder, outside the tree artifact, leaving Bazel an empty output.
+%
+%   run_simulink_codegen(..., projectPath, setupScript) runs a .m the rule wrote from
+%   the target's `setup` attribute, for state the model file cannot hold — typically a
+%   variant control. It is a script with no `function` line, evaluated in the base
+%   workspace so its assignments reach Simulink's variant resolution.
+%
+%   It runs after the project opens, so project startup code cannot discard it, and
+%   after CodeGenFolder is pinned, so Simulink work it does lands in a declared output
+%   rather than in the execroot. It applies to this model only: a referenced model is
+%   generated by its own action, under its own setup.
+%
+%   run_simulink_codegen(..., setupScript, modelDirs) also adds modelDirs, folders
+%   joined with ';', to the MATLAB path: those of the files the action received that are
+%   found by name (models, libraries, dictionaries, S-functions, scripts, MAT-files)
+%   outside the model's own folder. Pass setupScript as '' to skip it.
+%
+%   COPIED, NOT LINKED, also load-bearing. Bazel presents an action's inputs as
+%   symlinks, and the shared-utility registry (slprj/<target>/_sharedutils, the .dmr in
+%   particular) is REWRITTEN by each build that consumes it. Through a symlink that
+%   write lands in a dependency's own declared output — a build corrupting its inputs.
+%   The copies are also made writable, since what Bazel hands over is read-only. On
+%   Linux each tree is one `cp --reflink=auto`, which clones where the file system can
+%   (Btrfs, XFS). A clone is still a copy: a write to it never reaches the input.
+%
+%   What is DECLARED as this target's output is only what this build produced: every
+%   staged path is deleted again after the facts are written, and the facts never list
+%   one (see build_facts's INHERITED argument, where that filtering happens — the
+%   file list comes from the dependency closure, not from a walk of the tree). A file
+%   belongs to the first target that generates it, and downstream targets inherit it.
+%   A build that changes a C or C++ source or header it inherited, other than in its
+%   banner comment, fails, naming the file, because its version would be dropped.
+%
+%   EXPECTED MODEL CONFIGURATION: generate code only ("Generate code only" checked /
+%   GenCodeOnly = 'on'). This runner does NOT set it — the model's configuration is
+%   authoritative — but it does CHECK it and fail with a message naming the setting,
+%   because a model configured to build a binary sends code generation on into make,
+%   which needs a C toolchain the MATLAB image does not ship.
+%
+%   This is the launcher -> MATLAB seam the simulink_codegen rule drives, running in a
+%   hermetic action — inside the digest-pinned MATLAB image on the container and
+%   remote-execution paths — with the model and this runner in the working directory.
+%
+%   Contract (kept stable so the Bazel side never changes as codegen matures):
+%     * read exactly modelPath (+ whatever it references) — the rule declares
+%       those as srcs;
+%     * write under outDir and to factsPath / bzlPath, and nothing else outside them;
+%     * exit nonzero on any failure so the Bazel action fails loudly.
+
+%   Copyright 2026 The MathWorks, Inc.
+
+    arguments
+        modelPath
+        outDir
+        factsPath = ''
+        bzlPath = ''
+        label = ''
+        codeTarget = 'top_model'
+        stagedSpec = ''
+        projectPath = ''
+        setupScript = ''
+        modelDirs = ''
+    end
+    % An empty value means the default too.
+    if isempty(codeTarget)
+        codeTarget = 'top_model';
+    end
+
+    if exist(outDir, 'dir') ~= 7
+        mkdir(outDir);
+    end
+
+    [~, modelName, ext] = fileparts(modelPath);
+
+    % The project, if the model belongs to one, comes FIRST. Both orderings below
+    % depend on it:
+    %
+    %   * before the addpath — the model's own folder is normally one of the project's
+    %     path folders, and adding it first makes opening the project warn that it
+    %     found its own folders already there;
+    %   * before Simulink.fileGenControl — a project applies its own cache and code
+    %     generation folder settings as it opens, and this runner's must be the ones
+    %     that survive.
+    if ~isempty(projectPath)
+        openMatlabProject(projectPath);
+    end
+
+    % The folders of the other files this action received that are found by name: a
+    % referenced model, a library or a data dictionary in another package, or a script a
+    % callback calls, is found only with its folder on the path.
+    % Before the model's own, which stays on top.
+    if ~isempty(modelDirs)
+        dirs = strsplit(modelDirs, ';');
+        addpath(dirs{:});
+    end
+
+    % Make the model and its folder reachable on the MATLAB path. Redundant when a
+    % project put it there already, and a no-op in that case.
+    modelDir = fileparts(modelPath);
+    if ~isempty(modelDir)
+        addpath(modelDir);
+    end
+
+    % Simulink.fileGenControl resolves its folders against the current directory
+    % in ways that differ per setting, so both are pinned as absolute paths.
+    absOut = absDir(outDir);
+
+    % CodeGenFolder IS the declared tree artifact: code generation writes its
+    % natural structure straight into the Bazel output, with no copy step.
+    %
+    % CacheFolder is deliberately NOT in there. It is Simulink's own build cache,
+    % not a deliverable, and Bazel already provides caching. It goes in a "_work"
+    % sibling DERIVED FROM outDir ITSELF (which is unique per target) rather than
+    % from outDir's shared parent: two targets generating the same model into
+    % sibling outputs share a parent directory, and keying the cache off that
+    % parent made both actions write the same scaffolding. Without a sandbox
+    % (the Windows local strategy) they then race — one rewrites a .tlc template
+    % while the other has it open. Keeping the cache outside outDir also keeps it
+    % out of the captured tree.
+    %
+    % Being outside outDir also means Bazel does not manage it, and an unmanaged
+    % directory that OUTLIVES the action is a correctness problem rather than
+    % untidiness. Bazel deletes a declared output before re-executing an action but
+    % leaves this sibling standing, and slbuild then refilled the emptied output tree
+    % straight out of the stale cache — "Unpacked code generation artifacts for
+    % 'counter' from ...\slcache\counter.slxc", then "0 of 1 models built". The
+    % contents of a declared output came from a file nothing tracked, and the build
+    % went green.
+    %
+    % So the cache is treated as per-action scratch: removed here, recreated by
+    % 'createDir' below. Nothing is lost. With the generated files present MATLAB
+    % reports the model up to date whether or not the .slxc exists — both
+    % "Unable to find Simulink cache file" and "0 of 1 models built" in the same run —
+    % because the rebuild checksums live in the OUTPUT tree
+    % (<model>_ert_rtw/tmwinternal/binfo.mat and rtwtypeschksum.mat) and not in the
+    % cache. The .slxc is only ever a stand-in FOR the outputs when they are missing,
+    % which is not a case this action can be in. It is also absent from packNGo's
+    % closure, so it never reached the recorded facts from either side.
+    %
+    % 'createDir' is therefore load-bearing here, not a convenience: a CacheFolder
+    % that is configured but does not exist is a hard error out of
+    % Simulink.fileGenControl ("Simulation cache folder ... does not exist"), not a
+    % silent fallback to a default.
+    workRoot = [absOut, '_work'];
+    if isfolder(workRoot)
+        rmdir(workRoot, 's');
+    end
+    pinOutputFolders(absOut, workRoot, false);
+
+    % From here on, the folder as Simulink spells it: junctions resolved, case fixed.
+    % buildInfo records that spelling, so the facts anchors and the setup check match it.
+    absOut = Simulink.fileGenControl('get', 'CodeGenFolder');
+
+    % Dependencies are staged BEFORE the model is loaded, so the up-to-date check
+    % that runs inside slbuild sees a folder that already holds them. The map that
+    % comes back is the record of what was staged, and it is the whole basis for the
+    % later "what did THIS build produce" question.
+    [inherited, stagedSources] = stageDependencies(absOut, stagedSpec);
+
+    % After staging as well as after the pin, because a setup may load the model itself
+    % and that load has to see the dependencies already there.
+    if ~isempty(setupScript)
+        runSetup(setupScript, absOut);
+    end
+
+    switch lower(ext)
+        case {'.slx', '.mdl'}
+            generateFromSimulink(modelName, absOut, workRoot, factsPath, bzlPath, ...
+                                 label, codeTarget, inherited, stagedSources);
+        case '.m'
+            % A MATLAB-function model would go through MATLAB Coder rather than
+            % slbuild. Recognized so the error names the reason, not the extension.
+            error('rules_matlab:codegen:unsupportedM', ...
+                'MATLAB Coder (.m) code generation is not supported; use a Simulink model.');
+        otherwise
+            error('rules_matlab:codegen:unknownModel', ...
+                'Unsupported model extension "%s" for %s', ext, modelPath);
+    end
+end
+
+function pinOutputFolders(absOut, workRoot, keepPreviousPath)
+    Simulink.fileGenControl('set', ...
+        'CacheFolder', fullfile(workRoot, 'slcache'), ...
+        'CodeGenFolder', absOut, ...
+        'keepPreviousPath', keepPreviousPath, ...
+        'createDir', true);
+end
+
+function generateFromSimulink(modelName, absOut, workRoot, factsPath, bzlPath, label, ...
+                             codeTarget, inherited, stagedSources)
+% Build the model with Embedded Coder / slbuild. The output is already in the
+% declared tree artifact, because CodeGenFolder points there — so there is nothing
+% to capture afterwards. What remains is to record the facts a later phase needs,
+% and to give back the files a dependency lent this build.
+    load_system(modelName);
+    cleanup = onCleanup(@() closeSilently(modelName));
+
+    % A load callback can move both folders, as a project can. Pin them again, keeping
+    % the callback's folders on the path, where the model may expect its files.
+    pinOutputFolders(absOut, workRoot, true);
+
+    assertGenerateCodeOnly(modelName);
+
+    % One slbuild, one target. The reference form is NOT a superset of the top form:
+    % it generates slprj/<target>/<model>/ and no <model>_<target>_rtw/ at all, which
+    % is exactly why the choice is declared on the rule instead of inferred here.
+    switch codeTarget
+        case 'top_model'
+            slbuild(modelName);
+        case 'model_reference'
+            slbuild(modelName, 'ModelReferenceCoderTarget');
+        otherwise
+            error('rules_matlab:codegen:unknownCodeTarget', ...
+                'Unknown code target "%s"; expected "top_model" or "model_reference"', ...
+                codeTarget);
+    end
+
+    assertStagedSourcesUnchanged(absOut, stagedSources);
+
+    if ~isempty(factsPath)
+        biPath = buildInfoPath(modelName, absOut, codeTarget);
+
+        [txt, copies, bzlTxt] = build_facts(biPath, absOut, label, inherited);
+
+        % Bring the closure's out-of-tree files INTO the tree before writing the
+        % facts that claim they are there. Order matters: a failed copy must not
+        % leave a document describing files that do not exist.
+        materializeCopies(absOut, copies);
+
+        writeTextFile(factsPath, txt);
+        if ~isempty(bzlPath)
+            writeTextFile(bzlPath, bzlTxt);
+        end
+    end
+
+    % Last: hand back what was borrowed. After this the tree holds only what this
+    % build generated, which is what the target declares.
+    %
+    % Skipped entirely when nothing was staged, rather than run as a harmless no-op.
+    % pruneEmptyDirs would otherwise remove an empty directory code generation itself
+    % created, silently changing the captured tree of every target that has no `deps`
+    % — a tidy-up that only makes sense as the cleanup half of pruneInherited.
+    if inherited.Count > 0
+        pruneInherited(absOut, inherited);
+        pruneEmptyDirs(absOut);
+    end
+end
+
+function biPath = buildInfoPath(modelName, absOut, codeTarget)
+% Locate the buildInfo.mat for the target that was just built.
+%
+% Resolved from the model itself (RTW.getBuildDir), NOT by globbing the code
+% generation folder: after a hierarchical build there are SEVERAL buildInfo.mat, the
+% top model's in <model>_<target>_rtw plus one per referenced model under slprj/. A
+% glob returns them alphabetically, so "take the first" would silently depend on the
+% model's NAME — a top model sorting after "slprj" (e.g. "zcontroller") would pick a
+% CHILD's buildInfo and describe the wrong build, with no error. getBuildDir reads
+% the loaded model's config, so it is exact for any name.
+%
+% Which FIELD to read depends on the target, and the two are different directories:
+% BuildDirectory is the top-model folder, ModelRefRelativeBuildDir the referenced
+% one (relative to the code generation folder, hence the fullfile).
+    buildDirs = RTW.getBuildDir(modelName);
+    if strcmp(codeTarget, 'model_reference')
+        buildDir = fullfile(absOut, buildDirs.ModelRefRelativeBuildDir);
+    else
+        buildDir = buildDirs.BuildDirectory;
+    end
+
+    biPath = fullfile(buildDir, 'buildInfo.mat');
+    if ~isfile(biPath)
+        error('rules_matlab:codegen:noBuildInfo', ...
+            'Code generation produced no buildInfo.mat at %s', buildDir);
+    end
+end
+
+function [inherited, stagedSources] = stageDependencies(absOut, stagedSpec)
+% Copy each dependency's captured tree into the code generation folder, and return a
+% map from lowercased tree-relative path -> the path as it is actually spelled.
+%
+% Lowercased keys because the caller's question is "did a dependency already generate
+% this path", and the answer must not change with the case Simulink happened to use
+% on a case-insensitive filesystem. The value keeps the real spelling, which is what
+% pruneInherited needs to delete the file again.
+%
+% STAGEDSOURCES maps the tree-relative path of each staged C/C++ source or header to
+% the dependency file it was copied from, for assertStagedSourcesUnchanged.
+%
+% The trees arrive DEPENDENCY-FIRST (the rule builds a postorder depset), so where
+% two of them hold the same path the nearer dependency's copy is the one left behind.
+% That arises when two targets with no `deps` path each generated the same file, as
+% with the shared utilities in slprj/<target>/_sharedutils. The generated sources and
+% headers of the models themselves are partitioned by construction, one owner each.
+    inherited = containers.Map('KeyType', 'char', 'ValueType', 'char');
+    stagedSources = containers.Map('KeyType', 'char', 'ValueType', 'char');
+    if isempty(stagedSpec)
+        return;
+    end
+
+    % A ';' cannot occur in a Bazel exec path, so splitting needs no escaping.
+    dirs = strsplit(stagedSpec, ';');
+    srcs = {};
+    for i = 1:numel(dirs)
+        d = strtrim(dirs{i});
+        if isempty(d)
+            continue;
+        end
+        if exist(d, 'dir') ~= 7
+            error('rules_matlab:codegen:missingDependency', ...
+                ['Dependency tree "%s" is not present in this action''s inputs.\n' ...
+                 'It should have been staged by Bazel from a simulink_codegen ' ...
+                 'target named in `deps`.'], d);
+        end
+        srcs{end+1} = absDir(d); %#ok<AGROW>
+        listTree(srcs{end}, '', inherited, stagedSources);
+    end
+    copyTrees(srcs, absOut);
+end
+
+function copyTrees(srcs, dstRoot)
+% Copy the contents of each tree in SRCS into DSTROOT, in order, so a later tree's
+% copy of a path replaces an earlier one's. Every copy ends up writable: the
+% shared-utility registry is rewritten by each consuming build, and a read-only file
+% left in a tree artifact makes Windows fail to clean the output up, several steps
+% later.
+%
+% One copy per tree, not per file: a per-file call costs about 2 ms, whatever the size.
+    if usesGnuCp()
+        % One shell for all trees, since each system() call costs about 20 ms. One cp
+        % per tree, since a single cp refuses to overwrite a file it has just created.
+        % -L: a sandboxed input is a symlink, and the copy must be the file.
+        % --no-preserve=mode: the copy is writable, whatever the input's mode.
+        lines = cellfun(@(s) sprintf('cp -RL --reflink=auto --no-preserve=mode -- %s %s', ...
+            shellQuote([s '/.']), shellQuote(dstRoot)), srcs, 'UniformOutput', false);
+        script = [tempname '.sh'];
+        writeTextFile(script, strjoin([{'set -e'}, lines], newline));
+        removeScript = onCleanup(@() delete(script)); %#ok<NASGU>
+        [status, msg] = system(['sh ' shellQuote(script)]);
+        if status ~= 0
+            error('rules_matlab:codegen:stageFailed', ...
+                'Could not stage the dependencies'' generated files in "%s":\n  %s', ...
+                dstRoot, strtrim(msg));
+        end
+        return;
+    end
+
+    for i = 1:numel(srcs)
+        % 'f': overwrite a read-only file an earlier tree staged. A directory copyfile
+        % follows symlinks, to files and to folders, as cp -L does.
+        [ok, msg] = copyfile(srcs{i}, dstRoot, 'f');
+        if ~ok
+            error('rules_matlab:codegen:stageFailed', ...
+                ['Could not stage a dependency''s generated files:\n' ...
+                 '  from: %s\n  to:   %s\n  %s'], srcs{i}, dstRoot, msg);
+        end
+    end
+    if ismac
+        assertNoSymlinks(dstRoot);
+    end
+    % fileattrib, not filePermissions: see materializeCopies.
+    fileattrib(dstRoot, '+w', '', 's');
+end
+
+function tf = usesGnuCp()
+% Linux has GNU cp; macOS and Windows go through copyfile.
+    tf = isunix && ~ismac;
+end
+
+function assertNoSymlinks(root)
+% Fail if a symlink survived staging: slbuild would write through it into a
+% dependency's output. A sandboxed input on macOS is a symlink, and copyfile following
+% it is checked on Linux only.
+    [status, out] = system(['find ' shellQuote(root) ' -type l']);
+    out = strtrim(out);
+    if status ~= 0 || ~isempty(out)
+        error('rules_matlab:codegen:stageFailed', ...
+            ['Staging left symlinks in "%s", or they could not be checked; a build ' ...
+             'would write through them into a dependency''s output:\n%s'], root, out);
+    end
+end
+
+function q = shellQuote(p)
+    q = ['''' strrep(p, '''', '''\''''') ''''];
+end
+
+function listTree(srcRoot, rel, inherited, stagedSources)
+% Record every file under SRCROOT/REL, by its tree-relative path.
+    entries = dir(fullfile(srcRoot, rel));
+    for i = 1:numel(entries)
+        name = entries(i).name;
+        if strcmp(name, '.') || strcmp(name, '..')
+            continue;
+        end
+
+        if isempty(rel)
+            childRel = name;
+        else
+            childRel = [rel '/' name];
+        end
+
+        if entries(i).isdir
+            listTree(srcRoot, childRel, inherited, stagedSources);
+            continue;
+        end
+
+        src = fullfile(srcRoot, strrep(childRel, '/', filesep));
+        inherited(lower(childRel)) = childRel;
+        [~, ~, fext] = fileparts(name);
+        if any(strcmpi(fext, {'.c', '.h', '.cpp', '.hpp', '.cc', '.hh', '.cxx', '.hxx'}))
+            stagedSources(childRel) = src;
+        end
+    end
+end
+
+function assertStagedSourcesUnchanged(absOut, stagedSources)
+% Fail if this build rewrote a source or header a dependency staged, other than in its
+% banner. pruneInherited deletes staged files by path, so a rewrite would otherwise be
+% dropped silently.
+    rels = keys(stagedSources);
+    changed = {};
+    for i = 1:numel(rels)
+        p = fullfile(absOut, strrep(rels{i}, '/', filesep));
+        if isfile(p) && ~sameApartFromBanner(p, stagedSources(rels{i}))
+            changed{end+1} = rels{i}; %#ok<AGROW>
+        end
+    end
+    if ~isempty(changed)
+        error('rules_matlab:codegen:stagedSourceChanged', ...
+            ['Code generation rewrote %d file(s) that a dependency generated:\n  %s\n' ...
+             'A file belongs to the target that generated it first, so this ' ...
+             'version would be dropped.\n' ...
+             'Simulink rewrites a dependency''s file when it finds the dependency out ' ...
+             'of date (see the build summary above)%s'], ...
+            numel(changed), strjoin(changed, '\n  '), sharedFileFixes(changed));
+    end
+end
+
+function fixes = sharedFileFixes(changed)
+% The fix for each rewritten _sharedutils file, as the end of the error's last sentence.
+    shared = changed(contains(changed, '/_sharedutils/'));
+    names = regexprep(shared, '^.*/', '');
+    fixLines = {};
+    if any(strcmp(names, 'const_params.c'))
+        fixLines{end+1} = ['  const_params.c: set GenerateSharedConstants to ''off'' in this ' ...
+            'model, after setting UtilityFuncGeneration to ''Shared location''. Its ' ...
+            'constants then stay in its own <model>_data.c.'];
+    end
+    headers = names(endsWith(names, {'.h', '.hpp'}));
+    if ~isempty(headers)
+        fixLines{end+1} = ['  ' strjoin(headers, ', ') ': if this is the HeaderFile of an ' ...
+            'exported data type, set the type''s DataScope to ''Imported'' and provide ' ...
+            'the header in a cc_library.'];
+    end
+    if isempty(fixLines)
+        fixes = '.';
+    else
+        fixes = [', or when this model adds to a shared file:' newline strjoin(fixLines, newline)];
+    end
+end
+
+function tf = sameApartFromBanner(a, b)
+% Equal but for the leading banner comment, which names the model that wrote the file.
+    tf = isequal(withoutBanner(readBytes(a)), withoutBanner(readBytes(b)));
+end
+
+function bytes = withoutBanner(bytes)
+    stop = regexp(char(bytes.'), '^/\*.*?\*/', 'end', 'once');
+    if ~isempty(stop)
+        bytes = bytes(stop+1:end);
+    end
+end
+
+function bytes = readBytes(p)
+    fid = fopen(p, 'r');
+    if fid < 0
+        error('rules_matlab:codegen:readFailed', 'Could not read "%s"', p);
+    end
+    closer = onCleanup(@() fclose(fid));
+    bytes = fread(fid, Inf, '*uint8');
+end
+
+function pruneInherited(absOut, inherited)
+% Delete every staged file again, so the captured tree holds only what this build
+% generated.
+%
+% By PATH, not by content: if this build rewrote a staged file, the dependency still
+% owns that path and its version is the one downstream consumers get. For a C or C++
+% source or header, assertStagedSourcesUnchanged has already failed the build unless
+% only its banner differs. What is left is bookkeeping such as shared_file.dmr,
+% Simulink's record of the shared utilities, which no compile line mentions. Without
+% this build's additions to it, a target above still reuses the utilities it wrote.
+    rels = values(inherited);
+    for i = 1:numel(rels)
+        p = fullfile(absOut, strrep(rels{i}, '/', filesep));
+        % isfile, NOT exist(...,'file') == 2, which classifies by MATLAB file type and
+        % answers 4 for a model file. Skipping a file here would leave this target
+        % declaring one another target already owns, so the test has to be about
+        % existence and nothing else.
+        if ~isfile(p)
+            continue;
+        end
+        fileattrib(p, '+w');
+        delete(p);
+        if isfile(p)
+            error('rules_matlab:codegen:pruneFailed', ...
+                ['Could not remove a staged dependency file from the output tree:\n' ...
+                 '  %s\n' ...
+                 'Leaving it there would make this target declare a file another ' ...
+                 'target already owns.'], p);
+        end
+    end
+end
+
+function pruneEmptyDirs(absOut)
+% Remove directories left empty by pruneInherited, bottom-up.
+%
+% ABSOUT itself is never removed whatever it contains: it is the declared output, and
+% Bazel expects to find it. Only its subtrees are candidates, so a target that
+% generated nothing of its own still produces a valid (empty) tree artifact rather
+% than a missing one.
+    entries = dir(absOut);
+    for i = 1:numel(entries)
+        name = entries(i).name;
+        if ~entries(i).isdir || strcmp(name, '.') || strcmp(name, '..')
+            continue;
+        end
+        removeIfEmpty(fullfile(absOut, name));
+    end
+end
+
+function gone = removeIfEmpty(root)
+% Depth-first: a directory is removable once everything under it has been removed.
+    kept = 0;
+    entries = dir(root);
+    for i = 1:numel(entries)
+        name = entries(i).name;
+        if strcmp(name, '.') || strcmp(name, '..')
+            continue;
+        end
+        if entries(i).isdir
+            if ~removeIfEmpty(fullfile(root, name))
+                kept = kept + 1;
+            end
+        else
+            kept = kept + 1;
+        end
+    end
+
+    gone = false;
+    if kept == 0
+        % Failure is not an error: a directory that will not go away is untidy, not
+        % incorrect, and the files that mattered are already gone. Captured rather
+        % than left to warn, so a locked directory does not print into the action log.
+        [gone, ~] = rmdir(root);
+    end
+end
+
+function writeTextFile(path, txt)
+% Write TXT to PATH with a trailing newline.
+%
+% 'char' with an explicit LF keeps the file byte-identical on every platform;
+% fprintf would translate newlines on Windows, which would make the same build
+% produce different bytes on different hosts.
+    fid = fopen(path, 'w');
+    if fid == -1
+        error('rules_matlab:codegen:factsWriteFailed', ...
+            'Could not open "%s" for writing', path);
+    end
+    closeFile = onCleanup(@() fclose(fid));
+    fwrite(fid, txt, 'char');
+    fwrite(fid, newline, 'char');
+end
+
+function materializeCopies(absOut, copies)
+% Copy the closure files that live outside the captured tree into it, at the
+% tree-relative destinations build_facts chose (see there for why).
+%
+% The copies are made read-WRITE regardless of the source. MATLAB installation
+% files are commonly read-only, and copyfile carries that attribute across; a
+% read-only file inside a Bazel tree artifact then fails to be cleaned up on
+% Windows, which surfaces much later as an unrelated-looking permission error.
+    for i = 1:numel(copies)
+        dest = fullfile(absOut, strrep(copies(i).dest, '/', filesep));
+
+        destDir = fileparts(dest);
+        if exist(destDir, 'dir') ~= 7
+            [ok, msg] = mkdir(destDir);
+            if ~ok
+                error('rules_matlab:codegen:mkdirFailed', ...
+                    'Could not create "%s": %s', destDir, msg);
+            end
+        end
+
+        [ok, msg] = copyfile(copies(i).src, dest);
+        if ~ok
+            error('rules_matlab:codegen:copyFailed', ...
+                ['Could not copy a file the generated code depends on:\n' ...
+                 '  from: %s\n  to:   %s\n  %s'], ...
+                copies(i).src, dest, msg);
+        end
+        % fileattrib, not filePermissions: the newer function does not exist in the
+        % older releases this ruleset supports, and Code Analyzer's "not
+        % recommended" hint does not know that.
+        fileattrib(dest, '+w');
+    end
+end
+
+function runSetup(setupScript, absOut)
+% Run the rule-written `setup` script, then check it left the output pin alone.
+%
+% evalin('base', ...) rather than run() or feval(): a script's assignments land in the
+% workspace it is invoked from, and run() would also cd into the script's folder.
+
+    [setupDir, setupName] = fileparts(setupScript);
+
+    % Every path this runner holds is relative to the directory it started in, and a
+    % setup that opens a project of its own has no cwd guard.
+    here = pwd;
+    restoreDir = onCleanup(@() cd(here)); %#ok<NASGU>
+
+    if ~isempty(setupDir)
+        addpath(setupDir);
+    end
+
+    % Cleared first so what comes back belongs to this setup. Reprinted under a banner
+    % because `matlab -batch` exits 0 on a warning, so a setup's own self-check would
+    % otherwise be lost in the slbuild output.
+    lastwarn('');
+    try
+        evalin('base', setupName);
+    catch ME
+        error('rules_matlab:codegen:setupFailed', ...
+            ['The `setup` script "%s" failed:\n  %s\n' ...
+             'It runs before the model loads, so nothing was generated.'], ...
+            setupScript, getReport(ME, 'extended'));
+    end
+    warnMsg = lastwarn();
+    if ~isempty(warnMsg)
+        fprintf('### `setup` ("%s") warned: %s\n', setupScript, warnMsg);
+    end
+
+    % Checked, though the pin after load_system would undo it: the rule owns this folder,
+    % so a setup that moves it fails by name instead of being overridden silently.
+    pinned = Simulink.fileGenControl('get', 'CodeGenFolder');
+    if ~strcmp(pinned, absOut)
+        error('rules_matlab:codegen:setupMovedCodeGenFolder', ...
+            ['The `setup` script "%s", or a model it loaded, changed the code ' ...
+             'generation folder to\n  %s\nbut this action must write to\n  %s\n' ...
+             'Remove that Simulink.fileGenControl call: the folder is the declared ' ...
+             'Bazel output and the rule owns it.'], ...
+            setupScript, pinned, absOut);
+    end
+end
+
+function assertGenerateCodeOnly(modelName)
+% The model's configuration is the control surface, so this checks rather than
+% sets. A model configured to build a binary would send slbuild into make, which
+% needs a C toolchain the MATLAB image does not ship — and even where one exists,
+% the result would depend on the host rather than on the model. Naming the setting
+% here turns that into an actionable message instead of a failure deep inside make.
+    if strcmpi(get_param(modelName, 'GenCodeOnly'), 'on')
+        return;
+    end
+    error('rules_matlab:codegen:notGenerateOnly', ...
+        ['Model "%s" is configured to BUILD, not to generate code only.\n' ...
+         'simulink_codegen generates code and captures it; compiling is a separate ' ...
+         'step.\n' ...
+         'Set "Generate code only" in Configuration Parameters > Code Generation ' ...
+         '(GenCodeOnly = ''on'') and save the model.'], modelName);
+end
+
+function a = absDir(p)
+% Absolute, normalized form of an existing directory, without changing the working
+% directory: dir() reports each entry's parent in `.folder` as an absolute path.
+    d = dir(p);
+    if isempty(d)
+        error('rules_matlab:codegen:noDir', 'Cannot resolve directory "%s"', p);
+    end
+    a = d(1).folder;
+end
+
+function closeSilently(modelName)
+    try
+        close_system(modelName, 0);
+    catch
+        % best-effort; the action's sandbox is discarded regardless
+    end
+end

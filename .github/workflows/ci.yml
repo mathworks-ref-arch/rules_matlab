@@ -1,0 +1,160 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# CI for the rules_matlab module: `lint` is the Starlark formatting/lint gate,
+# `build` builds the ruleset, and `release` builds the release archive and
+# publishes it on a `vX.Y.Z` tag. `needs:` orders them.
+#
+# ./.github/actions/setup-bazel and ./.github/actions/setup-gh install Bazel
+# and the `gh` CLI on the runner. No job needs MATLAB.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # The Bazel version bazelisk launches.
+  USE_BAZEL_VERSION: "8.4.2"
+
+# A newer push to the same branch/PR cancels the older run; a tag run is never
+# cancelled, because it publishes a release asset.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  # -------------------------------------------------------------------------
+  # lint — Starlark formatting/lint gate on the root module.
+  # -------------------------------------------------------------------------
+  lint:
+    name: Buildifier
+    runs-on: Linux
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-key: lint
+
+      - name: Check formatting & lint
+        run: bazel run //:buildifier.check
+
+  # -------------------------------------------------------------------------
+  # build — builds the ruleset itself (root module). Build only, no test step. The
+  # Starlark unit tests in //matlab/rules/tests are not run here; run
+  # `bazel test //matlab/rules/tests:all` locally. The MATLAB suite lives in the
+  # examples module, which needs a licensed MATLAB.
+  # -------------------------------------------------------------------------
+  build:
+    name: Build ruleset
+    runs-on: Linux
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-key: build
+
+      - name: Build
+        run: bazel build //...
+
+  # -------------------------------------------------------------------------
+  # release — builds the release archive and attaches the tarball to the GitHub
+  # release. That attachment is the point: .bcr/source.template.json names
+  #   https://github.com/mathworks-ref-arch/rules_matlab/releases/download/v{VERSION}/...
+  # so publishing the asset here is what makes that URL resolve, which
+  # automated Bazel Central Registry submission requires.
+  #
+  # `needs:` gates it: no archive unless lint and build pass.
+  # -------------------------------------------------------------------------
+  release:
+    name: Build release archive
+    runs-on: Linux
+    needs: [lint, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      # Overrides the workflow-level `contents: read`: a release upload is a write.
+      contents: write
+    outputs:
+      # Exposes the BCR integrity hash to a downstream job without scraping the
+      # log.
+      integrity: ${{ steps.archive.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build archive
+        id: archive
+        run: |
+          # Strip the leading `v`: tag v1.2.3 -> version 1.2.3.
+          # build_release_archive.sh validates a bare X.Y.Z and rejects the `v`.
+          VERSION="${GITHUB_REF_NAME#v}"
+          tools/release/build_release_archive.sh "${VERSION}" dist
+          # Surface the integrity hash as a job output and in the artifact.
+          INTEGRITY="$(cat dist/integrity.txt)"
+          echo "integrity=${INTEGRITY}" | tee dist/release.env
+          echo "integrity=${INTEGRITY}" >> "${GITHUB_OUTPUT}"
+
+      # Pinned to v3: upload-artifact@v4+ and its @actions/artifact v2 backend
+      # are unsupported here, and the `-node20` variant replaces the EOL
+      # `using: node16` runtime that plain v3.2.1 declares.
+      - name: Upload archive as workflow artifact
+        uses: actions/upload-artifact@v3.2.1-node20
+        with:
+          name: rules_matlab-${{ github.ref_name }}
+          path: dist/
+          # Artifact retention is capped, so the release ASSET below is the
+          # durable copy.
+          retention-days: 90
+
+      - name: Set up GitHub CLI
+        uses: ./.github/actions/setup-gh
+
+      # Both token variables are set because `gh` picks its token by host, and
+      # GH_HOST + GH_REPO keep it pointed at this repository.
+      - name: Create GitHub release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ENTERPRISE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INTEGRITY: ${{ steps.archive.outputs.integrity }}
+        run: |
+          set -euo pipefail
+
+          # Point gh at whichever server this workflow runs on, from the
+          # runner-provided GITHUB_SERVER_URL rather than a hardcoded host. gh
+          # wants a bare hostname, hence stripping the scheme.
+          GH_HOST="${GITHUB_SERVER_URL#https://}"
+          GH_HOST="${GH_HOST#http://}"
+          export GH_HOST="${GH_HOST%%/*}"
+
+          # Outside dist/, which is the artifact payload.
+          notes="${RUNNER_TEMP}/release-notes.md"
+
+          # $INTEGRITY is interpolated by the SHELL, via the env: block above,
+          # and deliberately NOT by Actions template expansion: that is
+          # substituted textually before bash sees the script, so a value
+          # containing a quote or backtick could break or inject into it.
+          {
+            echo 'Bazel Central Registry `integrity` for this archive:'
+            echo
+            echo '```'
+            echo "${INTEGRITY}"
+            echo '```'
+          } > "${notes}"
+
+          # --verify-tag: never create a tag as a side effect. Without it `gh`
+          # would invent the tag from the default branch if the ref were wrong.
+          gh release create "${GITHUB_REF_NAME}" \
+            --verify-tag \
+            --generate-notes \
+            --notes-file "${notes}" \
+            "dist/rules_matlab-${GITHUB_REF_NAME}.tar.gz" \
+            dist/integrity.txt

@@ -1,0 +1,104 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_matlab//matlab:defs.bzl", "matlab_deps", "simulink_build", "simulink_codegen")
+load(":variant_fn_code_facts.bzl", FN_FACTS = "FACTS")
+load(":variant_mode1_code_facts.bzl", MODE1_FACTS = "FACTS")
+load(":variant_mode2_code_facts.bzl", MODE2_FACTS = "FACTS")
+load(":variant_slow.bzl", SLOW_FACTS = "FACTS")
+
+# ============================================================================
+# A VARIANT IS A TARGET, NOT A CONFIGURATION — one model, one target per value.
+#
+#     bazel build //codegen/variant:variant_mode1_code
+#     bazel build //codegen/variant:variant_mode2_code
+#
+# `variant_ctrl.slx` has a Variant Source whose choices are `ctrlMode == 1` and
+# `ctrlMode == 2`. The model file cannot carry that value, so each target binds it
+# with `setup`, which runs before the model loads.
+#
+# Its VariantActivationTime is `update diagram`, so only the active choice reaches
+# the generated code: mode 1 emits a gain of 2, mode 2 a gain of 10. Leave `setup`
+# out and the build fails — an unset variant control is an error, not a default.
+#
+# Compiling these captures is the same `cc_*` step as in `codegen/counter`; this
+# package stops at code generation to keep the variant story on its own.
+#
+# Three of the four targets commit `<name>_facts.bzl`; the last one shows `facts_name`
+# naming that file itself.
+# ============================================================================
+
+simulink_codegen(
+    name = "variant_mode1_code",
+    srcs = [],
+    facts = MODE1_FACTS,
+    model = "variant_ctrl.slx",
+    setup = "assignin('base', 'ctrlMode', 1)",
+)
+
+simulink_codegen(
+    name = "variant_mode2_code",
+    srcs = [],
+    facts = MODE2_FACTS,
+    model = "variant_ctrl.slx",
+    setup = "assignin('base', 'ctrlMode', 2)",
+)
+
+# The same selection as mode 2, written as a call into a declared `.m` so the
+# profile names and the unknown-profile error live in MATLAB. `set_variants.m` sits
+# beside the model, so it is already on the MATLAB path and needs no `addpath`.
+# It must `assignin` into the base workspace — a function's own assignments are
+# invisible to Simulink.
+simulink_codegen(
+    name = "variant_fn_code",
+    srcs = ["set_variants.m"],
+    facts = FN_FACTS,
+    model = "variant_ctrl.slx",
+    setup = "set_variants('variant_ctrl', 'fast')",
+)
+
+# `facts_name` for when the target name does not make the best file name: this one's
+# facts are committed as `variant_slow.bzl`, and the same name is what
+# `variant_slow_code.update_facts` writes and what the drift gate checks. Load the name
+# you set, and keep it unique within the package.
+simulink_codegen(
+    name = "variant_slow_code",
+    srcs = ["set_variants.m"],
+    facts = SLOW_FACTS,
+    facts_name = "variant_slow.bzl",
+    model = "variant_ctrl.slx",
+    setup = "set_variants('variant_ctrl', 'slow')",
+)
+
+# `matlab_deps` needs the variant control bound too — without `setup` its default
+# `compile` depth fails on the unbound control rather than producing a shorter list.
+#
+#     bazel run //codegen/variant:variant_mode2_deps
+#
+# No build depends on this target; it writes a `srcs` list for you to review and commit.
+matlab_deps(
+    name = "variant_mode2_deps",
+    model = "variant_ctrl.slx",
+    setup = "assignin('base', 'ctrlMode', 2)",
+)
+
+# `setup` on simulink_build: one simulation target per variant value. `variant_sim.slx`
+# is a second model because this one needs `GenCodeOnly` OFF — a simulation target is a
+# MEX, and simulink_build has to reach the compiler.
+#
+# `manual`, like the simulation targets in `//codegen/modelref`: they need a C compiler
+# where MATLAB runs, which not every lane has. Build them explicitly:
+#
+#     bazel build //codegen/variant:variant_sim_slow //codegen/variant:variant_sim_fast
+simulink_build(
+    name = "variant_sim_slow",
+    model = "variant_sim.slx",
+    setup = "assignin('base', 'simMode', 1)",
+    tags = ["manual"],
+)
+
+simulink_build(
+    name = "variant_sim_fast",
+    model = "variant_sim.slx",
+    setup = "assignin('base', 'simMode', 2)",
+    tags = ["manual"],
+)

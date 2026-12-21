@@ -1,0 +1,90 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+bb-storage — the content-addressable store (CAS), the action cache (AC) and the
+file-system access cache (FSAC). Everything the farm caches lives here.
+
+SINGLE REPLICA, AND THE CHART DOES NOT LET YOU RAISE IT. Two pods behind one Service are
+two disjoint stores with requests round-robined between them, so a FindMissingBlobs
+answered by the pod that holds a blob can be followed by a read routed to the pod that
+does not. Scale this tier by sharding (bb-storage supports it) rather than by replicas.
+*/}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bb-storage
+  labels:
+    app: bb-storage
+    {{- include "farm.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # Recreate, not the default RollingUpdate: a rolling update runs both pods for a moment,
+  # each backed by its own emptyDir, which is two disjoint stores behind one Service.
+  strategy: { type: Recreate }
+  # IMMUTABLE — the API server rejects a change to it on update.
+  selector: { matchLabels: { app: bb-storage } }
+  template:
+    metadata:
+      labels:
+        app: bb-storage
+        {{- include "farm.labels" . | nindent 8 }}
+      annotations:
+        # A HASH OF THE RENDERED CONFIGURATION, so editing it restarts the pod — bb-storage
+        # parses its jsonnet once, at startup, and without this a ConfigMap-only edit applies
+        # cleanly and changes nothing. For THIS pod the restart is destructive: every store is
+        # an emptyDir, so the rollout wipes the CAS, the AC and the FSAC.
+        checksum/config: {{ include (print $.Template.BasePath "/storage-config.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9980"
+        prometheus.io/path: /metrics
+        #
+        # NO cluster-autoscaler.kubernetes.io/safe-to-evict HERE. The worker pods carry it;
+        # this one must not. Its emptyDirs ARE the cache, so the cluster autoscaler's default
+        # --skip-nodes-with-local-storage=true is the protection you want, and the annotation
+        # switches it off. Keep this pod off the worker node pool for the same reason.
+    spec:
+      containers:
+        - name: bb-storage
+          image: {{ .Values.buildbarnImages.storage | quote }}
+          args: ['/config/storage.jsonnet']
+          ports: [{ containerPort: 8981 }, { containerPort: 9980 }]
+          resources:
+            {{- toYaml .Values.storage.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /config }
+            - { name: cas, mountPath: /storage-cas }
+            - { name: ac, mountPath: /storage-ac }
+            - { name: fsac, mountPath: /storage-fsac }
+      volumes:
+        - { name: config, configMap: { name: bb-storage-config } }
+        - { name: cas, emptyDir: {} }
+        - { name: ac, emptyDir: {} }
+        - { name: fsac, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bb-storage
+  labels:
+    app: bb-storage
+    {{- include "farm.labels" . | nindent 4 }}
+spec:
+  selector: { app: bb-storage }
+  ports:
+    - { name: grpc, port: 8981, targetPort: 8981 }
+{{- if .Values.podDisruptionBudgets.enabled }}
+---
+# Blocks VOLUNTARY eviction of the cache. `minAvailable: 1` against a single replica makes
+# the eviction API refuse every request. See `podDisruptionBudgets` in values.yaml for how to
+# clear these before a planned upgrade.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bb-storage
+  labels:
+    rules-matlab/pdb: control-plane
+    {{- include "farm.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: bb-storage } }
+{{- end }}

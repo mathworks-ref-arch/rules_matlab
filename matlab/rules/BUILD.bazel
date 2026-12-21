@@ -1,0 +1,16 @@
+# Copyright 2026 The MathWorks, Inc.
+
+exports_files(
+    [
+        "build.bzl",
+        "codegen.bzl",
+        "codegen_facts.bzl",
+        "codegen_files.bzl",
+        "codegen_update.bzl",
+        "deps.bzl",
+        "run.bzl",
+        "simbuild.bzl",
+        "test.bzl",
+    ],
+    visibility = ["//visibility:public"],
+)

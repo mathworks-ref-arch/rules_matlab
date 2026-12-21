@@ -1,0 +1,59 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load(
+    "@rules_matlab//matlab:defs.bzl",
+    "simulink_codegen",
+    "simulink_modeladvisor_test",
+    "simulink_test",
+)
+
+# ============================================================================
+# ONE HIERARCHY, FOUR PACKAGES.
+#
+#     bazel test //codegen/cross_package/...
+#
+#     cross_top            this package, reading `crossInput` from data/cross_data.sldd
+#       +-- cross_child    child/, a referenced model
+#             +-- Scale    lib/cross_lib.slx, a library block
+#
+# Simulink loads a referenced model, a library and a data dictionary by name from the
+# MATLAB path. Each rule adds the folder of every such file it receives outside its own
+# model's folder, so a label is all a target needs. See "Model references" in
+# docs/rules.md.
+# ============================================================================
+
+# The edge carries `cross_child.slx` and `cross_lib.slx` with the child's code; the
+# dictionary is this model's own, so it is in `srcs`.
+simulink_codegen(
+    name = "cross_top_code",
+    srcs = ["//codegen/cross_package/data:cross_data.sldd"],
+    model = "cross_top.slx",
+    deps = ["//codegen/cross_package/child:cross_child_code"],
+)
+
+# A path test: its one case passes when `cross_top` loads `cross_child`, the `Scale` block
+# and `crossInput` from the other three packages, and the library's gain applies (`y = 2`).
+simulink_test(
+    name = "cross_top_test",
+    data = [
+        "cross_top.slx",
+        "//codegen/cross_package/child:cross_child.slx",
+        "//codegen/cross_package/data:cross_data.sldd",
+        "//codegen/cross_package/lib:cross_lib.slx",
+    ],
+    test = "cross_top_test.mldatx",
+)
+
+# The check needs the whole hierarchy: it fails if `cross_child`, `cross_lib` or
+# `cross_data` is not found.
+simulink_modeladvisor_test(
+    name = "cross_top_advisor",
+    timeout = "long",
+    check_ids = ["mathworks.design.MismatchedBusParams"],
+    data = [
+        "//codegen/cross_package/child:cross_child.slx",
+        "//codegen/cross_package/data:cross_data.sldd",
+        "//codegen/cross_package/lib:cross_lib.slx",
+    ],
+    test = "cross_top.slx",
+)

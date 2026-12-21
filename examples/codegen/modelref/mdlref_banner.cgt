@@ -1,0 +1,113 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% 
+%% 
+%% 
+%%
+%% Abstract:
+%%   This is the example Embedded Coder source code template.
+%%   With this template you are able to highly customize and
+%%   manipulate the appearance of the generated code.  The template is
+%%   ideally suited for adding company information, including version
+%%   control tokens, adjusting the code's appearance, and so on.
+%%
+%%   There is a list of optional tokens that can be used to comment the
+%%   generated code.  These tokens can be used inside comment statements
+%%   anywhere throughout the template:
+%%
+%%   %<FileName>, %<FileType>, %<FileTag>, %<ModelName>, %<ModelVersion>,
+%%   %<SourceGeneratedOn>, %<TargetLang>, %<SystemTargetFile>,
+%%   %<ProdHWDeviceType>, %<EmulationHWInfo> and %<CodeGenSettings>.
+%%
+%%   The code insertion section is required. There is a list of required 
+%%   tokens that represent the components of the generated code.  You 
+%%   can manipulate this list, for example to insert other code or 
+%%   comments; it's only required that you do not remove or reorder them.
+%%   The list of expected tokens, each of which must appear on a line 
+%%   by itself, is listed below:
+%%
+%%   %<Includes>
+%%   %<Defines>
+%%   %<Types>
+%%   %<Enums>
+%%   %<Definitions>
+%%   %<Declarations>
+%%   %<Functions>
+%%
+%%   For more customization options, particularly for placing and formatting
+%%   Simulink data objects, see the Embedded Coder User's Guide.
+%%
+%% Copyright 1994-2015 The MathWorks, Inc.
+%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% CGT File's Encoding (optional)
+%%   Specify what encoding the CGT file was originally writen in by uncommenting
+%%   the following tag. See web(fullfile(docroot, 'matlab/ref/fopen.html')) for
+%%   supported file encodings.
+%%
+%%   Common encodings: UTF-8, US-ASCII, Windows-1252, Shift_JIS
+%%
+%% <encodingIn="UTF-8">
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Custom file banner section (optional)
+%%
+%% NOTE THE TWO TOKENS THAT ARE NOT HERE, both of which the shipped
+%% ert_code_template.cgt does emit:
+%%
+%%   %<SourceGeneratedOn> — the date and time of the run, so every regeneration
+%%   rewrites every file.
+%%   %<ModelVersion> — bumped whenever the model is saved after an edit, so moving a
+%%   block rewrites every file. A referenced model's headers are included by the models
+%%   above it, so one such save of shared_util invalidates every compile in the graph.
+%%
+%% Every token below is a property of the model that a cosmetic save does not move, so
+%% the generated .c and .h come out byte-identical and the C compiles below stay cache
+%% hits, except _sharedutils/const_params.c, whose banner Simulink writes itself. The
+%% model revision is recorded by the .slx in version control, not by the banner.
+%%
+<FileBanner style="classic">
+File: %<FileName>
+Banner from mdlref_banner.cgt (rules_matlab example).
+ 
+Code generated for Simulink model '%<ModelName>'.
+Simulink Coder version         : %<RTWFileVersion>
+%<CodeGenSettings>
+</FileBanner>
+  
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Custom function banner section (optional)
+%%   Customize function banners by using the following predefined tokens: 
+%% %<ModelName>, %<FunctionName>, %<FunctionDescription>, %<Arguments>, 
+%% %<ReturnType>, %<GeneratedFor>, %<BlockDescription>. 
+%%
+<FunctionBanner style="classic">
+%<FunctionDescription>
+%<BlockDescription>
+</FunctionBanner>
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Custom shared utility function banner section (optional)
+%%   Customize banners for functions generated in shared location by using the 
+%% following predefined tokens: %<FunctionName>, %<FunctionDescription>, 
+%% %<Arguments>, %<ReturnType>.
+%% 
+<SharedUtilityBanner style="classic">
+%<FunctionDescription>
+</SharedUtilityBanner>
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Code insertion section (required)
+%%   These are required tokens. You can insert comments and other tokens in 
+%% between them, but do not change their order or remove them.
+%%
+%<Includes>
+%<Defines>
+%<Types>
+%<Enums>
+%<Definitions>
+%<Declarations>
+%<Functions>
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Custom file trailer section (optional)
+%%
+<FileTrailer style="classic">
+File trailer for generated code.
+[EOF]
+</FileTrailer>

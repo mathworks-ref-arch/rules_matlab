@@ -1,0 +1,16 @@
+# Copyright 2026 The MathWorks, Inc.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: matlab-runner-wrapper
+  namespace: __NAMESPACE__
+data:
+  matlab-batch-wrapper.sh: |
+    #!/bin/sh
+    set -eu
+    token_file="/var/run/secrets/matlab-license/MLM_LICENSE_TOKEN"
+    if [ -z "${MLM_LICENSE_TOKEN:-}" ] && [ -f "$token_file" ]; then
+      export MLM_LICENSE_TOKEN="$(cat "$token_file")"
+    fi
+    exec matlab-batch "$@"

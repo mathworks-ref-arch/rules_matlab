@@ -1,0 +1,13 @@
+# Copyright 2024-2026 The MathWorks, Inc.
+#
+# Patterns excluded from `helm package`.
+.DS_Store
+.git/
+.gitignore
+*.swp
+*.bak
+*.tmp
+*.orig
+*~
+.vscode/
+.idea/

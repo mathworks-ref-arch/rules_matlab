@@ -1,0 +1,73 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+bb-storage's configuration. Sized from `storage.cas` in values.yaml.
+*/}}
+{{- include "farm.validate" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bb-storage-config
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+data:
+  storage.jsonnet: |
+    // SIZING: A BLOB MUST FIT INSIDE ONE BLOCK, and the block size is not configured
+    // directly — it is the total divided by the block COUNT, so the total is written below as
+    // (block size x block count). Both halves come from `storage.cas` in values.yaml.
+    local casBlockSizeBytes = {{ .Values.storage.cas.blockSizeMiB }} * 1024 * 1024;
+    local casBlockCount = {{ .Values.storage.cas.oldBlocks }} + {{ .Values.storage.cas.currentBlocks }} + {{ .Values.storage.cas.newBlocks }} + {{ .Values.storage.cas.spareBlocks }};  // old + current + new + spare
+    //
+    // newBlocks is 3 for the CAS but MUST be 1 for the action cache and the FSAC: those hold
+    // updatable entries, and Buildbarn rejects newBlocks > 1 for them, so the two calls below
+    // pass it explicitly.
+    local blockDevice(path, sizeBytes, klmSize, newBlocks={{ .Values.storage.cas.newBlocks }}) = {
+      'local': {
+        keyLocationMapOnBlockDevice: { file: { path: path + '/key_location_map', sizeBytes: klmSize } },
+        keyLocationMapMaximumGetAttempts: 16,
+        keyLocationMapMaximumPutAttempts: 64,
+        oldBlocks: {{ .Values.storage.cas.oldBlocks }},
+        currentBlocks: {{ .Values.storage.cas.currentBlocks }},
+        newBlocks: newBlocks,
+        blocksOnBlockDevice: {
+          source: { file: { path: path + '/blocks', sizeBytes: sizeBytes } },
+          spareBlocks: {{ .Values.storage.cas.spareBlocks }},
+        },
+        // No `persistent` block, because the backing store is an emptyDir and there is
+        // nothing to persist across restarts. Add one when you move to a PVC.
+      },
+    };
+    {
+      global: { diagnosticsHttpServer: {
+        httpServers: [{ listenAddresses: [':9980'], authenticationPolicy: { allow: {} } }],
+        enablePrometheus: true,
+        enablePprof: {{ .Values.diagnostics.enablePprof }},
+      } },
+      grpcServers: [{ listenAddresses: [':8981'], authenticationPolicy: { allow: {} } }],
+      maximumMessageSizeBytes: {{ include "farm.maximumMessageSizeBytes" . }},
+      contentAddressableStorage: {
+        // The total is a sparse file on the node's ephemeral disk, so the unwritten part
+        // costs nothing — but the node must be able to hold all of it, or the kubelet evicts
+        // this pod on disk pressure.
+        backend: blockDevice('/storage-cas', casBlockSizeBytes * casBlockCount, 64 * 1024 * 1024),
+        // `allow: {}` on every authorizer means anyone who can reach the port can read and
+        // write the store. Read the authorization section of the README before exposing this
+        // farm beyond a trusted subnet.
+        getAuthorizer: { allow: {} },
+        putAuthorizer: { allow: {} },
+        findMissingAuthorizer: { allow: {} },
+      },
+      // The action cache holds small entries (a few hundred bytes each), so it is sized in
+      // megabytes rather than gigabytes. An AC this much smaller than the CAS outlives the
+      // blobs it points at, so the frontend reads it through a completeness check.
+      actionCache: {
+        backend: blockDevice('/storage-ac', 256 * 1024 * 1024, 1024 * 1024, 1),
+        getAuthorizer: { allow: {} },
+        putAuthorizer: { allow: {} },
+      },
+      fileSystemAccessCache: {
+        backend: blockDevice('/storage-fsac', 64 * 1024 * 1024, 1024 * 1024, 1),
+        getAuthorizer: { allow: {} },
+        putAuthorizer: { allow: {} },
+      },
+    }

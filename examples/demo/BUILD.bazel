@@ -1,0 +1,84 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load(
+    "@rules_matlab//matlab:defs.bzl",
+    "codegen_defines",
+    "codegen_includes",
+    "simulink_codegen",
+    "simulink_modeladvisor_test",
+    "simulink_test",
+)
+load(":controller_code_facts.bzl", "FACTS")
+
+# ============================================================================
+# End-to-end demo — one Simulink model (`controller.slx`) through every rule.
+#
+#   bazel build //demo:controller_code   # generate code + build facts
+#   bazel test  //demo/...               # quality gates: Simulink Test + Model Advisor
+#   bazel build //demo:controller_app    # compile + link it, with ordinary cc rules
+# ============================================================================
+
+# 1) CODE GENERATION — runs in a hermetic action inside the pinned MATLAB image
+#    and captures the code generation folder as a tree artifact, in the layout
+#    Simulink produced, with a JSON description of the build alongside it, plus
+#    the same facts as a loadable `.bzl` — see step 4.
+simulink_codegen(
+    name = "controller_code",
+    # The model's complete input set, hand-declared (referenced .slx / .sldd /
+    # init .m / libraries). Empty here because controller.slx is self-contained.
+    srcs = [],
+    # Passing the loaded facts declares `:controller_code.srcs`, `.hdrs` and
+    # `.main_srcs` — the labels the `cc_*` rules below take.
+    facts = FACTS,
+    model = "controller.slx",
+)
+
+# 2) BEHAVIOURAL TESTS — a Test-Manager .mldatx run under `bazel test`.
+#    Green result is cached; a failing case turns the target red.
+simulink_test(
+    name = "controller_behavior_test",
+    data = ["controller.slx"],
+    test = "controller_tests.mldatx",
+)
+
+# 3) STANDARDS GATE — configurable Model Advisor checks under `bazel test`.
+#    The gate is red only on a hard check FAILURE; warnings are reported but do
+#    not fail, and not-applicable checks count as skipped. Swap/extend the IDs to
+#    match your modeling-standard configuration (e.g. JMAAB).
+simulink_modeladvisor_test(
+    name = "controller_standards_test",
+    # Model Advisor's first run in a fresh container pays a one-time "Updating
+    # Model Advisor cache" cost on top of MATLAB + docker startup, which exceeds
+    # the default `moderate` (300s) timeout. `long` (900s) gives it headroom.
+    timeout = "long",
+    check_ids = [
+        "mathworks.jmaab.jc_0201",  # Usable characters for Simulink block names
+        "mathworks.jmaab.jc_0211",  # Usable characters for Simulink bus names
+        "mathworks.jmaab.db_0081",  # Unconnected signals and blocks
+    ],
+    test = "controller.slx",
+)
+
+# 4) COMPILE AND LINK — ordinary C++ rules. Nothing below is a MATLAB rule and none
+#    of it needs a license; the committed `controller_code_facts.bzl` is the only
+#    thing that crosses from the MATLAB half.
+#    `../codegen/counter/BUILD.bazel` is the same targets, annotated.
+#    Writing `simulink_codegen_files` targets by hand is also supported, and is the
+#    answer for a list no helper projects; `../codegen/modelref/` shows one.
+cc_library(
+    name = "controller",
+    srcs = [":controller_code.srcs"],
+    hdrs = [":controller_code.hdrs"],
+    defines = codegen_defines(FACTS),
+    includes = codegen_includes(
+        FACTS,
+        codegen = "controller_code",
+    ),
+)
+
+cc_binary(
+    name = "controller_app",
+    srcs = [":controller_code.main_srcs"],
+    deps = [":controller"],
+)

@@ -1,0 +1,18 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# The MATLAB toolchain type. Rules depend on this type; Bazel's platform
+# resolution supplies a registered matlab_toolchain.
+toolchain_type(
+    name = "toolchain_type",
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    [
+        "defs.bzl",
+        "extensions.bzl",
+        "toolchain.bzl",
+        "releases.bzl",
+    ],
+    visibility = ["//visibility:public"],
+)

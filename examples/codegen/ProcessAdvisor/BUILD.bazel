@@ -1,0 +1,573 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load(
+    "@rules_matlab//matlab:defs.bzl",
+    "codegen_defines",
+    "codegen_includes",
+    "matlab_deps",
+    "simulink_codegen",
+    "simulink_modeladvisor_test",
+    "simulink_test",
+)
+load(":Actuator_Control_code_facts.bzl", ACTUATOR_FACTS = "FACTS")
+load(":AHRS_Voter_code_facts.bzl", AHRS_FACTS = "FACTS")
+load(":Flight_Control_code_facts.bzl", FLIGHT_FACTS = "FACTS")
+load(":InnerLoop_Control_code_facts.bzl", INNER_FACTS = "FACTS")
+load(":OuterLoop_Control_code_facts.bzl", OUTER_FACTS = "FACTS")
+
+# ============================================================================
+# A MATLAB PROJECT — five models in their own folders, generated where they sit.
+#
+#     bazel build //codegen/ProcessAdvisor:all
+#
+# The hierarchy is one top model over four units:
+#
+#     Flight_Control
+#       +-- AHRS_Voter
+#       +-- Actuator_Control
+#       +-- InnerLoop_Control
+#       +-- OuterLoop_Control
+#
+# One `simulink_codegen` target per model, and `deps` between them — the same shape as
+# `//codegen/modelref`, which is the reference for the model-reference mechanics and for
+# compiling the result. What is different here is that the models belong to a MATLAB
+# PROJECT and stay in the folder layout the project defines.
+#
+# `project` IS WHAT MAKES THE LAYOUT WORK. These models find things by NAME on the MATLAB
+# path: `Flight_Control` is linked to `DD_Flight_Control.sldd` one folder down in `data/`,
+# its active configuration is a `Simulink.ConfigSetRef` into `csSingleInstance` in a
+# shared folder, and `InnerLoop_Control` uses blocks from `FilterLib` in another. Nothing
+# in the model records where those are; the project does, so the runner opens the project
+# before loading the model.
+#
+# Without `project` the build still SUCCEEDS — the lookups fail as warnings and code
+# generation carries on against defaults:
+#
+#     Warning: Model 'AHRS_Voter' unable to find data dictionary 'DD_AHRS_Voter.sldd'.
+#     Warning: Unable to find configuration set 'csSingleInstance' for the active
+#              configuration reference 'Reference'
+#     Warning: Unrecognized function or variable 'localDD_Actuator_Control'.
+#
+# `srcs` IS STILL PER MODEL. The project says where MATLAB looks; `srcs` is what Bazel
+# stages, and the action can read nothing else. Each target names the files ITS model
+# reaches, at their real paths — no copying and no flattening. A shared dictionary
+# appears in more than one `srcs` as the same label, so Bazel stages one file.
+#
+# `deps` CARRIES A UNIT'S MODEL AND ITS `srcs` UPWARDS, so `Flight_Control_code` names
+# only its own dictionary.
+#
+# ONE PROJECT LABEL FOR EVERY TARGET. `:padvProject` is the project DEFINITION — the
+# `.prj` and the `resources/` tree holding the path, the folder list and the startup and
+# shutdown scripts. A project opens fine when only part of its file list is present,
+# which is the normal case here: each action gets one model's closure and no more.
+# ============================================================================
+
+filegroup(
+    name = "padvProject",
+    srcs = [
+        "ProcessAdvisorExample.prj",
+        # The shutdown script the project runs as MATLAB exits. Declaring it keeps
+        # `Problem encountered closing project` out of the action log.
+        "tools/prjCleanup.m",
+    ] + glob(["resources/**"]),
+)
+
+# Shared across models, so named in more than one `srcs` below.
+CONFIG_SINGLE = "02_Models/common/specification/data/csSingleInstance.sldd"
+
+CONFIG_MULTI = "02_Models/common/specification/data/csMultiInstance.sldd"
+
+BUS_TYPES = "02_Models/common/specification/data_types/bus_types.sldd"
+
+# Every model in this project is linked to the requirement sets, so loading any of
+# them reads all three. Not something the diagram shows — read it off the build facts
+# (`<name>_buildinfo.json`), which record the files code generation actually used.
+REQUIREMENTS = [
+    "01_Requirements/HighLevelReqs.slmx",
+    "01_Requirements/HighLevelReqs.slreqx",
+    "01_Requirements/SystemReqs.slreqx",
+]
+
+# What each model reads, model by model. Declared once and used twice: by the
+# `simulink_codegen` target that generates from the model, and by the test targets at the
+# end of this file that load the same model. Each list holds only that model's own
+# files, never a shared one, so the top model can name all four lists at once — a
+# duplicate label inside a single `srcs` or `data` list is an error.
+AHRS_MODEL = "02_Models/AHRS_Voter/specification/AHRS_Voter.slx"
+
+AHRS_FILES = [
+    "02_Models/AHRS_Voter/specification/data/DD_AHRS_Voter.sldd",
+    # Traceability links, and the externally-saved test harnesses this model owns.
+    # Loading the model reads the harness index, so they are inputs even though
+    # nothing in them is generated from.
+    "02_Models/AHRS_Voter/specification/AHRS_Voter_Harness_HLR_11.slx",
+    "02_Models/AHRS_Voter/specification/AHRS_Voter_Harness_HLR_12.slx",
+    "02_Models/AHRS_Voter/specification/AHRS_Voter_Harness_HLR_13.slx",
+    "02_Models/AHRS_Voter/specification/AHRS_Voter_harnessInfo.xml",
+    "02_Models/AHRS_Voter/specification/AHRS_Voter~mdl.slmx",
+]
+
+ACTUATOR_MODEL = "02_Models/Actuator_Control/specification/Actuator_Control.slx"
+
+ACTUATOR_FILES = [
+    "02_Models/Actuator_Control/specification/data/DD_Actuator_Control.sldd",
+    # Sets up the model workspace parameters. Reached from the dictionary, not from
+    # the diagram, and the model names it without a path.
+    "02_Models/Actuator_Control/specification/data/localDD_Actuator_Control.m",
+    "02_Models/Actuator_Control/specification/Actuator_Control~mdl.slmx",
+]
+
+INNER_MODEL = "02_Models/InnerLoop_Control/specification/InnerLoop_Control.slx"
+
+INNER_FILES = [
+    "02_Models/InnerLoop_Control/specification/data/DD_InnerLoop_Control.sldd",
+    # A block library the model links to.
+    "02_Models/common/specification/block_libraries/FilterLib.slx",
+    "02_Models/InnerLoop_Control/specification/InnerLoop_Control~mdl.slmx",
+]
+
+OUTER_MODEL = "02_Models/OuterLoop_Control/specification/OuterLoop_Control.slx"
+
+OUTER_FILES = [
+    "02_Models/OuterLoop_Control/specification/OuterLoop_Control_Harness_HLR_6.slx",
+    "02_Models/OuterLoop_Control/specification/OuterLoop_Control_Harness_HLR_7.slx",
+    "02_Models/OuterLoop_Control/specification/OuterLoop_Control_Harness_HLR_8.slx",
+    "02_Models/OuterLoop_Control/specification/OuterLoop_Control_harnessInfo.xml",
+    "02_Models/OuterLoop_Control/specification/OuterLoop_Control~mdl.slmx",
+    "02_Models/OuterLoop_Control/specification/data/DD_OuterLoop_Control.sldd",
+    "02_Models/common/specification/block_libraries/ControlLib.slx",
+]
+
+FLIGHT_MODEL = "02_Models/Flight_Control/specification/Flight_Control.slx"
+
+FLIGHT_FILES = [
+    "02_Models/Flight_Control/specification/Flight_Control~mdl.slmx",
+    "02_Models/Flight_Control/specification/data/DD_Flight_Control.sldd",
+]
+
+# The four units together. Code generation gets them through `deps`; a test rule has no
+# `deps`, so a test on the top model names them here.
+UNIT_MODELS = [
+    AHRS_MODEL,
+    ACTUATOR_MODEL,
+    INNER_MODEL,
+    OUTER_MODEL,
+]
+
+UNIT_FILES = AHRS_FILES + ACTUATOR_FILES + INNER_FILES + OUTER_FILES
+
+# Where a list like `AHRS_FILES` comes from in the first place.
+#
+#     bazel run //codegen/ProcessAdvisor:AHRS_Voter_deps
+#
+# It writes `AHRS_Voter_deps.bzl` from MATLAB dependency analysis. Same tool and same
+# caveats as `//codegen/modelref:model_b_deps` — a starting point to review, not a list to
+# load — and it is not part of any build. What is worth showing HERE is `project`.
+#
+# ALWAYS PASS `project` FOR A MODEL IN A PROJECT. Leaving it off does not fail: dependency
+# analysis follows what MATLAB can RESOLVE, so it emits a SHORT list rather than a wrong
+# one. `AHRS_Voter` names `DD_AHRS_Voter.sldd`, `csSingleInstance` and `bus_types.sldd` by
+# NAME, and none of them sits in the model's own folder. With `project` this target emits
+# 11 labels and no warning; without it, 5 — only the files in the model's own directory —
+# and one warning about one of the six that are missing:
+#
+#     Warning: Unable to locate Requirement Set HighLevelReqs.slreqx
+#              referrer AHRS_Voter.slx
+#
+# `project` decides what the analysis is ABLE to find, at every depth. `depth` only adds
+# what running the model reveals, which on this model is nothing: everything it reaches,
+# it reaches by a name recorded in the model or its dictionary. `model_b` in
+# `//codegen/modelref` is the model that is not like that, and is why the default is
+# `compile` rather than `static`.
+#
+# RUNNING THIS WRITES IN YOUR WORKING COPY — the `.bzl`, and potentially the project's own
+# `derived/` files, since the project opens in a writable tree. Read `git status`
+# afterwards, not just the emitted file.
+matlab_deps(
+    name = "AHRS_Voter_deps",
+    model = AHRS_MODEL,
+    project = ":padvProject",
+)
+
+# The four units. Each is named in `Flight_Control_code`'s `deps`, so each declares
+# `code_target = "model_reference"`: a top-model build lands in
+# `<model>_ert_rtw/` and a reference build in `slprj/ert/<model>/`, and only the
+# second is the form a parent model's build can consume.
+simulink_codegen(
+    name = "AHRS_Voter_code",
+    srcs = AHRS_FILES + [
+        BUS_TYPES,
+        CONFIG_SINGLE,
+    ] + REQUIREMENTS,
+    code_target = "model_reference",
+    facts = AHRS_FACTS,
+    model = AHRS_MODEL,
+    project = ":padvProject",
+)
+
+simulink_codegen(
+    name = "Actuator_Control_code",
+    srcs = ACTUATOR_FILES + [CONFIG_MULTI] + REQUIREMENTS,
+    code_target = "model_reference",
+    facts = ACTUATOR_FACTS,
+    model = ACTUATOR_MODEL,
+    project = ":padvProject",
+)
+
+simulink_codegen(
+    name = "InnerLoop_Control_code",
+    srcs = INNER_FILES + [CONFIG_SINGLE] + REQUIREMENTS,
+    code_target = "model_reference",
+    facts = INNER_FACTS,
+    model = INNER_MODEL,
+    project = ":padvProject",
+)
+
+simulink_codegen(
+    name = "OuterLoop_Control_code",
+    srcs = OUTER_FILES + [CONFIG_SINGLE] + REQUIREMENTS,
+    code_target = "model_reference",
+    facts = OUTER_FACTS,
+    model = OUTER_MODEL,
+    project = ":padvProject",
+)
+
+# The top model. `code_target` stays at its default, `top_model` — nothing depends on
+# this one, it is the thing being built.
+simulink_codegen(
+    name = "Flight_Control_code",
+    srcs = FLIGHT_FILES + [CONFIG_SINGLE] + REQUIREMENTS,
+    facts = FLIGHT_FACTS,
+    model = FLIGHT_MODEL,
+    project = ":padvProject",
+    deps = [
+        ":AHRS_Voter_code",
+        ":Actuator_Control_code",
+        ":InnerLoop_Control_code",
+        ":OuterLoop_Control_code",
+    ],
+)
+
+# ============================================================================
+# Compiling the hierarchy — a `cc_library` per model, mirroring `deps` again.
+#
+#     bazel build //codegen/ProcessAdvisor:Flight_Control_app
+#
+# The C++ graph is a copy of the codegen graph above, because the `#include` graph in
+# the generated code is a copy of the model reference graph:
+#
+#     Flight_Control.h  ->  AHRS_Voter.h, Actuator_Control.h,
+#                           InnerLoop_Control.h, OuterLoop_Control.h
+#
+# `hdrs` and `includes` both propagate to dependents, so the five `deps` lines below are
+# what let each `.h` find the next one down.
+#
+# THESE MODELS GENERATE NO SHARED UTILITIES. Their configuration produces standard C types
+# — the generated headers include `<stdint.h>` and `<stdbool.h>` — so there is no
+# `rtwtypes.h`, nothing under `slprj/ert/_sharedutils/` to compile, and no runtime source
+# pulled from the installation. Each library holds exactly its own model's files.
+#
+# `local_defines`, NOT `defines`, ON THE FOUR UNITS. Bazel's `defines` propagate to every
+# dependent's compile, and each model's facts carry their own `-DMODEL=<name>`. Use
+# `defines` on all five and `Flight_Control.c` is compiled with all five at once, with no
+# warning and the last one winning by accident of ordering.
+#
+# `Flight_Control` is the exception and uses `defines`, because `ert_main.c` is compiled
+# OUTSIDE that library, in the binary below.
+#
+# NO EXTRACTION TARGETS ARE WRITTEN HERE. Each `simulink_codegen(facts = ...)` above
+# declares its own `<name>.srcs` and `<name>.hdrs`, and `Flight_Control_code` — the only
+# model configured to generate an example main — also gets `<name>.main_srcs`.
+# ============================================================================
+
+cc_library(
+    name = "AHRS_Voter",
+    srcs = [":AHRS_Voter_code.srcs"],
+    hdrs = [":AHRS_Voter_code.hdrs"],
+    includes = codegen_includes(
+        AHRS_FACTS,
+        codegen = "AHRS_Voter_code",
+    ),
+    local_defines = codegen_defines(AHRS_FACTS),
+)
+
+cc_library(
+    name = "Actuator_Control",
+    srcs = [":Actuator_Control_code.srcs"],
+    hdrs = [":Actuator_Control_code.hdrs"],
+    includes = codegen_includes(
+        ACTUATOR_FACTS,
+        codegen = "Actuator_Control_code",
+    ),
+    local_defines = codegen_defines(ACTUATOR_FACTS),
+)
+
+cc_library(
+    name = "InnerLoop_Control",
+    srcs = [":InnerLoop_Control_code.srcs"],
+    hdrs = [":InnerLoop_Control_code.hdrs"],
+    includes = codegen_includes(
+        INNER_FACTS,
+        codegen = "InnerLoop_Control_code",
+    ),
+    local_defines = codegen_defines(INNER_FACTS),
+)
+
+cc_library(
+    name = "OuterLoop_Control",
+    srcs = [":OuterLoop_Control_code.srcs"],
+    hdrs = [":OuterLoop_Control_code.hdrs"],
+    includes = codegen_includes(
+        OUTER_FACTS,
+        codegen = "OuterLoop_Control_code",
+    ),
+    local_defines = codegen_defines(OUTER_FACTS),
+)
+
+# The top model. Depending on this one target reaches all five models' code.
+cc_library(
+    name = "Flight_Control",
+    srcs = [":Flight_Control_code.srcs"],
+    hdrs = [":Flight_Control_code.hdrs"],
+    defines = codegen_defines(FLIGHT_FACTS),
+    includes = codegen_includes(
+        FLIGHT_FACTS,
+        codegen = "Flight_Control_code",
+    ),
+    deps = [
+        ":AHRS_Voter",
+        ":Actuator_Control",
+        ":InnerLoop_Control",
+        ":OuterLoop_Control",
+    ],
+)
+
+# `main()` is the example main the top model is configured to generate,
+# `Flight_Control_ert_rtw/ert_main.c`. It is the only file in `.main_srcs`.
+cc_binary(
+    name = "Flight_Control_app",
+    srcs = [":Flight_Control_code.main_srcs"],
+    deps = [":Flight_Control"],
+)
+
+# ============================================================================
+# The project's own quality gates, as Bazel tests — its Test Manager files and its
+# Model Advisor configuration.
+#
+#     bazel test //codegen/ProcessAdvisor:all
+#
+# `project = ":padvProject"` matters more here than it does for code generation. A
+# `.mldatx` names its model, its harnesses and its Excel data BY NAME, never by path,
+# and it is stored two folders away from the model it tests. With the project open
+# those names resolve; without it the suite loads and every case errors.
+#
+# `data` is to a test what `srcs` is to code generation: the project says where MATLAB
+# looks, `data` is what Bazel stages, and the action can read nothing else. A test has
+# no recorded file list to match, so the shared dictionaries and requirement sets are
+# declared for every test at once below.
+# ============================================================================
+
+# Declared for every test target here. Over-declaring costs a staged file; under-
+# declaring costs a failure, and unlike code generation there is nothing to compare a
+# test's inputs against.
+SHARED_DATA = [
+    BUS_TYPES,
+    CONFIG_SINGLE,
+    CONFIG_MULTI,
+] + REQUIREMENTS
+
+simulink_test(
+    name = "AHRS_Voter_test",
+    # A requirements-based suite runs the whole model-reference hierarchy under this
+    # model, which does not fit the default `moderate` (300s) timeout on a container
+    # lane. `long` (900s) gives it headroom.
+    timeout = "long",
+    data = [
+        AHRS_MODEL,
+        # Requirement links for the test file itself, beside the .mldatx.
+        "02_Models/AHRS_Voter/test_cases/AHRS_Voter_REQ_Based_Test.slmx",
+    ] + AHRS_FILES + SHARED_DATA,
+    project = ":padvProject",
+    test = "02_Models/AHRS_Voter/test_cases/AHRS_Voter_REQ_Based_Test.mldatx",
+)
+
+# `test` mode at its default depth, `run` — the counterpart to
+# `OuterLoop_Control_test_deps` further down, which is the same tool at the other rung.
+#
+#     bazel run //codegen/ProcessAdvisor:AHRS_Voter_test_deps
+#
+# WHAT `run` ADDS OVER `static` IS RESOLUTION. This suite's three cases are baseline cases
+# whose data is stored inside the test file, so there are no spreadsheets to find: at
+# `depth = "static"` this target emits ONE label, the `.slmx` beside the test file. At
+# `run` it emits 6 — that one plus the five references a static read can only PRINT:
+#
+#     the model              AHRS_Voter.slx
+#     three harnesses        AHRS_Voter_Harness_HLR_11 / _12 / _13.slx
+#     one requirement set    HighLevelReqs.slreqx
+#
+# The run does not watch those files — the Test Manager closes every model and harness it
+# opens. It contributes the PROOF that each name resolves, since the cases could not have
+# executed otherwise, and the path it resolves to. A harness stored INSIDE its model
+# resolves to nothing, correctly: it has no file of its own to declare.
+#
+# IT IS STILL A FRAGMENT OF `data`. What it lacks is the model's OWN closure — the
+# dictionary, the harness index, the requirement-link file, the bus and configuration
+# dictionaries, the other requirement sets — all pulled in by loading the model and
+# unloaded with it. Union it with `AHRS_Voter_deps`' output for that half.
+matlab_deps(
+    name = "AHRS_Voter_test_deps",
+    project = ":padvProject",
+    test = "02_Models/AHRS_Voter/test_cases/AHRS_Voter_REQ_Based_Test.mldatx",
+)
+
+# The same tool as `AHRS_Voter_deps` above, pointed at a TEST FILE instead of a model.
+#
+#     bazel run //codegen/ProcessAdvisor:OuterLoop_Control_test_deps
+#
+# It writes `OuterLoop_Control_test_deps.bzl`. Not part of any build, and not loaded below
+# — the `data` there is still hand-written, so the two can be compared.
+#
+# IT ANSWERS THE HALF OF `data` NOTHING ELSE DOES. Code generation records its inputs, so
+# an under-declared `srcs` is discoverable after one build; no test rule writes build
+# facts, so an under-declared `data` shows up only as a case that cannot find its
+# spreadsheet. It emits 7 labels here — the six HLR spreadsheets and the `.slmx` — which
+# the `glob()` plus the explicit `.slmx` line below also cover.
+#
+# IT PRINTS WHAT IT CANNOT PUT IN THE LIST:
+#
+#     matlab_deps: 5 reference(s) recorded as NAMES rather than paths...
+#     matlab_deps:   harness          OuterLoop_Control_Harness_HLR_6
+#     matlab_deps:   harness          OuterLoop_Control_Harness_HLR_7
+#     matlab_deps:   harness          OuterLoop_Control_Harness_HLR_8
+#     matlab_deps:   model            OuterLoop_Control
+#     matlab_deps:   requirement set  HighLevelReqs.slreqx
+#
+# A .mldatx records case data as PATHS and its model, harnesses and requirement sets as
+# NAMES. A name cannot become a label — resolving it needs the project open and the model
+# on the path, which is the state `data` exists to produce — so those five are a checklist
+# to declare by hand, and here they arrive through `OUTER_FILES` and `SHARED_DATA`.
+#
+# `depth = "static"` IS WHY THERE IS NO `project` HERE. At that depth reading a test file
+# is deserialization: no project opens, no model loads, nothing simulates. It writes the
+# `.bzl` and nothing else, it needs neither a project nor a Simulink license, and it gives
+# the same list on every machine. The default is `run`, which `AHRS_Voter_test_deps` above
+# shows.
+matlab_deps(
+    name = "OuterLoop_Control_test_deps",
+    depth = "static",
+    test = "02_Models/OuterLoop_Control/test_cases/OuterLoop_Control_REQ_Based_Test.mldatx",
+)
+
+# The cases in this suite read their inputs and their baselines from spreadsheets. The
+# .mldatx records those by file name too, so they are staged at their own paths and the
+# open project resolves them.
+simulink_test(
+    name = "OuterLoop_Control_test",
+    timeout = "long",
+    data = [
+        OUTER_MODEL,
+        "02_Models/OuterLoop_Control/test_cases/OuterLoop_Control_REQ_Based_Test.slmx",
+    ] + OUTER_FILES + SHARED_DATA + glob([
+        "02_Models/OuterLoop_Control/test_cases/HLR_*.xlsx",
+    ]),
+    project = ":padvProject",
+    test = "02_Models/OuterLoop_Control/test_cases/OuterLoop_Control_REQ_Based_Test.mldatx",
+)
+
+# Model Advisor on every model, driven by the configuration the project already ships
+# in `tools/sampleChecks.json` — the file the Model Advisor Configuration Editor
+# writes. `config` instead of `check_ids` keeps the check selection in the project,
+# where the review process owns it, and keeps install-specific check IDs out of this
+# file.
+#
+# `observed` IS WORTH ADDING WHEN THE CHECK SET LIVES IN A CONFIG FILE. Disable a check
+# inside that JSON and every target here keeps passing, having quietly stopped checking
+# it; a committed report naming the checks turns that edit into a red test. It also records
+# what the run READ — for this model the `.slx`, its own `DD_AHRS_Voter.sldd` and
+# `csSingleInstance.sldd`, and none of the other four SHARED_DATA entries.
+simulink_modeladvisor_test(
+    name = "AHRS_Voter_advisor",
+    # Model Advisor's first run in a fresh container pays a one-time "Updating Model
+    # Advisor cache" cost on top of MATLAB + docker startup, which leaves no headroom
+    # against the default `moderate` (300s) timeout. `long` (900s) gives every advisor
+    # target here headroom.
+    timeout = "long",
+    config = "tools/sampleChecks.json",
+    data = AHRS_FILES + SHARED_DATA,
+    observed = "AHRS_Voter_advisor_observed.json",
+    project = ":padvProject",
+    test = AHRS_MODEL,
+)
+
+# The third mode, on the SAME model `AHRS_Voter_deps` at the top of this file analyses.
+#
+#     bazel run //codegen/ProcessAdvisor:AHRS_Voter_advisor_deps
+#
+# THE MODE FOLLOWS THE ACTIVITY, NOT THE FILE TYPE: the same `.slx` reads one set of files
+# when you generate code from it and another when you run checks over it, and no single
+# analysis finds both.
+#
+# `advisor` HAS ONE RUNG, `run`. There is nothing to read statically — which files a run
+# touches is decided by which CHECKS are enabled, and a check's callback is not reachable
+# from the model. `depth = "static"` on one of these fails with that explanation. `config`
+# selects the checks, and must name the same `tools/sampleChecks.json` the
+# `simulink_modeladvisor_test` above uses, or this list stops describing that test's `data`.
+#
+# It emits 2 labels here — `DD_AHRS_Voter.sldd` and `csSingleInstance.sldd` — and the
+# emitted header says why the list is short: all four checks in that config are BUILT-IN
+# (`mathworks.jmaab.*`, `mathworks.maab.*`), so their callbacks live under `matlabroot`,
+# where nothing has a Bazel label. The mode earns its keep once a check is custom — an
+# `sl_customization.m` in the project, a callback beside it.
+#
+# CROSS-CHECK THEM AGAINST `AHRS_Voter_advisor_observed.json`, which the test target writes
+# in a sandboxed action rather than in your working copy. It records three paths: these two
+# and `AHRS_Voter.slx`, which is this target's `advisor` ATTRIBUTE and so is never a
+# candidate for the list.
+#
+# THE CHECK VERDICT DOES NOT AFFECT THE LIST — a violation is still a file that was read.
+# The target prints that sentence so a red advisor result is not read as a failed analysis.
+matlab_deps(
+    name = "AHRS_Voter_advisor_deps",
+    advisor = AHRS_MODEL,
+    config = "tools/sampleChecks.json",
+    project = ":padvProject",
+)
+
+simulink_modeladvisor_test(
+    name = "Actuator_Control_advisor",
+    timeout = "long",
+    config = "tools/sampleChecks.json",
+    data = ACTUATOR_FILES + SHARED_DATA,
+    project = ":padvProject",
+    test = ACTUATOR_MODEL,
+)
+
+simulink_modeladvisor_test(
+    name = "InnerLoop_Control_advisor",
+    timeout = "long",
+    config = "tools/sampleChecks.json",
+    data = INNER_FILES + SHARED_DATA,
+    project = ":padvProject",
+    test = INNER_MODEL,
+)
+
+simulink_modeladvisor_test(
+    name = "OuterLoop_Control_advisor",
+    timeout = "long",
+    config = "tools/sampleChecks.json",
+    data = OUTER_FILES + SHARED_DATA,
+    project = ":padvProject",
+    test = OUTER_MODEL,
+)
+
+# The top model. Loading it loads the four models it references, so its `data` is the
+# whole hierarchy — the same closure `deps` builds up for `Flight_Control_code`.
+simulink_modeladvisor_test(
+    name = "Flight_Control_advisor",
+    timeout = "long",
+    config = "tools/sampleChecks.json",
+    data = UNIT_MODELS + UNIT_FILES + FLIGHT_FILES + SHARED_DATA,
+    project = ":padvProject",
+    test = FLIGHT_MODEL,
+)

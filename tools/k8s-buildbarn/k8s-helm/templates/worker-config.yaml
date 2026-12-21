@@ -1,0 +1,147 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+bb-worker's configuration — ONE ConfigMap PER POOL, rendered from this one template. A pool
+with `licensed: false` gets a rendered config that does not mention MLM_LICENSE_TOKEN at all.
+
+LICENSING — THE PLUMBING ONLY; see docs/licensing.md for what a batch token is. The token
+must enter via the WORKER container, not the runner:
+
+  Secret  --envFrom-->     bb-worker process environment
+          --std.extVar-->  worker.jsonnet below
+          -->              runners[].environmentVariables
+          -->              RunRequest.environment_variables
+          -->              bb_runner cmd.Env
+          -->              matlab-batch reads MLM_LICENSE_TOKEN
+
+std.extVar works because Buildbarn registers every environment variable of its own process as
+a jsonnet external variable before evaluating a config.
+
+PUTTING THE SECRET ON A RUNNER CONTAINER INSTEAD LOOKS RIGHT AND SILENTLY DOES NOTHING.
+bb_runner builds each action's environment from the RunRequest alone, so a variable present in
+the runner container is invisible to the action it spawns. MATLAB then falls through to
+file-based licensing and exits with "Unable to find a license for MATLAB", error -1.2.
+
+The token this farm injects stays out of the action key, the remote cache, the execution log
+and every image layer, because the worker assembles each action's environment after that
+action has already been hashed. That does NOT cover a token a client forwards with
+--test_env/--run_env, which Bazel resolves client-side and writes into the cache in plaintext.
+See docs/credentials.md, "Never forward the token once a cache is involved".
+*/}}
+{{- range $family, $spec := .Values.workers }}
+{{- $image := include "farm.workerImage" (dict "root" $ "family" $family "spec" $spec) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bb-worker-config-{{ $family }}
+  labels:
+    rules-matlab/worker-pool: {{ $family }}
+    {{- include "farm.labels" $ | nindent 4 }}
+data:
+  worker.jsonnet: |
+    // THE IMAGE THIS POOL'S SLOTS RUN, from `images.{{ $spec.image | default $family }}` in
+    // values.yaml. The runner containers, the scheduler's queues and the autoscaler's node
+    // groups render the same value; all four must agree byte for byte, and a mismatch is
+    // silent.
+    local image = {{ $image | quote }};
+
+    // The environment every action in this pool runs with. An action inherits NOTHING from its
+    // container — bb_runner assigns this explicitly — so the image's own `ENV` never arrives.
+    local actionEnvironment = {
+    {{- if $spec.licensed }}
+      // THE BATCH LICENSING TOKEN, from this worker's own process environment via the Secret
+      // named by `licenseSecret`. No action may declare MLM_LICENSE_TOKEN — that would put the
+      // secret into the action key and from there into every cache entry.
+      //
+      // A MISSING SECRET MAKES THIS POOL REFUSE TO START: jsonnet fails on an undefined
+      // external variable.
+      MLM_LICENSE_TOKEN: std.extVar('MLM_LICENSE_TOKEN'),
+    {{- end }}
+    {{- range $name, $value := $spec.actionEnv }}
+      {{ $name | quote }}: {{ $value | quote }},
+    {{- end }}
+    };
+
+    // One build directory per slot, each with exactly one runner. /worker is a shared emptyDir,
+    // so the per-slot paths are what keep a slot's state reachable only by that slot.
+    local runnerSlot(slotId) = {
+      native: {
+        buildDirectoryPath: '/worker/build-' + slotId,
+        cacheDirectoryPath: '/worker/cache-' + slotId,
+        // THE CACHE MUST BE LARGER THAN ONE ACTION'S INPUT SET. The two limits are an AND:
+        // whichever is reached first evicts. From `workers.{{ $family }}.cache` in values.yaml.
+        //
+        // Listing the cache directory from a runner container proves nothing: /worker/cache-*
+        // is mode 0700 and root-owned while the runners are uid 1001, so `find` reports
+        // nothing whatever the cache holds.
+        maximumCacheFileCount: {{ $spec.cache.fileCount }},
+        maximumCacheSizeBytes: {{ $spec.cache.sizeMiB }} * 1024 * 1024,
+        cacheReplacementPolicy: 'LEAST_RECENTLY_USED',
+      },
+      runners: [{
+        endpoint: { address: 'unix:///worker/runner-' + slotId },
+        // PINNED AT 1. bb_runner's per-action state reset — cleanTemporaryDirectories and
+        // cleanProcessTable in runner-config.yaml — would let /tmp cleanup delete a concurrent
+        // action's scratch directory and the process sweep kill its MATLAB. Scale with
+        // `slotsPerPod` and `replicas` instead.
+        concurrency: 1,
+        platform: {
+          properties: [
+            { name: 'OSFamily', value: 'Linux' },
+            // THIS PROPERTY IS WHAT ROUTES AN ACTION TO THIS POOL, and it must match what
+            // Bazel requests EXACTLY — the scheduler compares platform properties verbatim, as
+            // opaque strings, including the `docker://` prefix. It is not read as "pull this
+            // image": the container already is that image.
+            //
+            // A value no runner advertises does not fail. It QUEUES, indefinitely, behind
+            // "No workers exist for instance name prefix ... platform ...".
+            //
+            // PROPERTY ORDER IS LOAD-BEARING: Bazel sorts properties by name, and 'O' precedes
+            // 'c' in ASCII.
+            { name: 'container-image', value: 'docker://' + image },
+          ],
+        },
+        environmentVariables: actionEnvironment,
+        // MUST BE UNIQUE ACROSS THE WHOLE FLEET. `slot` separates the per-action records of
+        // slots in one pod; `pod` comes from the downward API. bb-worker validates nothing here
+        // and the scheduler keys its worker table on this, so a hardcoded value makes replicas
+        // contend for one identity: leases go to whichever registered last, actions on the
+        // other replica never complete, and the queue reports healthy workers throughout.
+        workerId: { pod: std.extVar('POD_NAME'), slot: slotId },
+      }],
+    };
+    {
+      global: {
+        diagnosticsHttpServer: {
+          httpServers: [{ listenAddresses: [':9980'], authenticationPolicy: { allow: {} } }],
+          enablePrometheus: true,
+          enablePprof: {{ $.Values.diagnostics.enablePprof }},
+        },
+        // umask 0, so the worker creates each action's build directory world-writable and a
+        // runner — a different UID than the bb-worker container — can write stdout and outputs
+        // into it. Without this the runner fails with "stdout ... permission denied".
+        setUmask: { umask: 0 },
+      },
+      blobstore: {
+        contentAddressableStorage: { grpc: { client: { address: 'bb-storage:8981' } } },
+        actionCache: { grpc: { client: { address: 'bb-storage:8981' } } },
+      },
+      maximumMessageSizeBytes: {{ include "farm.maximumMessageSizeBytes" $ }},
+      // The scheduler's WORKER port, not its client port. Bazel uses 8982; workers use 8983.
+      scheduler: { address: 'bb-scheduler:8983' },
+      // ONE ENTRY PER SLOT, from `workers.{{ $family }}.slotsPerPod`. The matching runner
+      // containers, /tmp volumes and directory-creation step come from the same number.
+      buildDirectories: [
+        runnerSlot({{ $spec.slotPrefix | toString | quote }} + std.toString(slot))
+        for slot in std.range(0, {{ $spec.slotsPerPod }} - 1)
+      ],
+      inputDownloadConcurrency: 10,
+      outputUploadConcurrency: 11,
+      directoryCache: {
+        maximumCount: 1000,
+        maximumSizeBytes: 1000 * 1024,
+        cacheReplacementPolicy: 'LEAST_RECENTLY_USED',
+      },
+    }
+{{- end }}

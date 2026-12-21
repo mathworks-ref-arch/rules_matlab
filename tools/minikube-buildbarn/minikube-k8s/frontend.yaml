@@ -1,0 +1,80 @@
+# Copyright 2026 The MathWorks, Inc.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bb-frontend-config
+  namespace: __NAMESPACE__
+data:
+  frontend.jsonnet: |
+    {
+      global: { diagnosticsHttpServer: {
+        httpServers: [{ listenAddresses: [':9980'], authenticationPolicy: { allow: {} } }],
+        enablePrometheus: true,
+      } },
+      grpcServers: [{ listenAddresses: [':8980'], authenticationPolicy: { allow: {} } }],
+      maximumMessageSizeBytes: 16 * 1024 * 1024,
+      schedulers: {
+        '': {
+          endpoint: {
+            address: 'bb-scheduler:8982',
+            addMetadataJmespathExpression: {
+              expression: |||
+                {
+                  "build.bazel.remote.execution.v2.requestmetadata-bin": incomingGRPCMetadata."build.bazel.remote.execution.v2.requestmetadata-bin"
+                }
+              |||,
+            },
+          },
+        },
+      },
+      contentAddressableStorage: {
+        backend: { grpc: { client: { address: 'bb-storage:8981' } } },
+        getAuthorizer: { allow: {} },
+        putAuthorizer: { allow: {} },
+        findMissingAuthorizer: { allow: {} },
+      },
+      actionCache: {
+        backend: { grpc: { client: { address: 'bb-storage:8981' } } },
+        getAuthorizer: { allow: {} },
+        putAuthorizer: { allow: {} },
+      },
+      fileSystemAccessCache: {
+        backend: { grpc: { client: { address: 'bb-storage:8981' } } },
+        getAuthorizer: { allow: {} },
+        putAuthorizer: { allow: {} },
+      },
+      executeAuthorizer: { allow: {} },
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bb-frontend
+  namespace: __NAMESPACE__
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: bb-frontend } }
+  template:
+    metadata: { labels: { app: bb-frontend } }
+    spec:
+      containers:
+        - name: bb-frontend
+          image: __BB_STORAGE_IMAGE__
+          args: ['/config/frontend.jsonnet']
+          ports:
+            - { containerPort: 8980, name: grpc }
+          volumeMounts:
+            - { name: config, mountPath: /config }
+      volumes:
+        - { name: config, configMap: { name: bb-frontend-config } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bb-frontend
+  namespace: __NAMESPACE__
+spec:
+  selector: { app: bb-frontend }
+  ports:
+    - { name: grpc, port: 8980, targetPort: 8980 }

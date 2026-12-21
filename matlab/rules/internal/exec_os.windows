@@ -1,0 +1,13 @@
+Copyright 2026 The MathWorks, Inc.
+
+Exec-platform marker: selected when the EXEC platform is Windows.
+
+Nothing reads this file's CONTENT. What is read is its EXTENSION, by a rule that
+has to emit either a `.cmd` or a POSIX `.sh` and therefore needs to know which OS
+will run its action.
+
+Bazel exposes no Starlark API for "what OS is the exec platform". The supported
+way to find out is to reach a `select()` through a rule attribute in the exec
+configuration: a `select()` resolves against the platform of its own
+configuration, and for an exec-configuration dependency that platform IS the exec
+platform. See //matlab/rules/internal:exec_os and //matlab/rules:codegen_files.bzl.

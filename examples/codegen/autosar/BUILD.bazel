@@ -1,0 +1,77 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_matlab//matlab:defs.bzl", "simulink_codegen")
+load(":autosar_counter_code_facts.bzl", "FACTS")
+
+# ============================================================================
+# A component, not a program — no entry point anywhere, and NO `cc_library` either.
+#
+#     bazel build //codegen/autosar:autosar_counter_code
+#
+# A model mapped to an AUTOSAR software component generates ARXML (component /
+# datatype / interface / implementation description files) alongside the C/C++. The
+# ARXML lands in the captured tree wherever code generation put it; the capture applies
+# no policy of its own. `buildinfo.json` records each file's role and the group MATLAB
+# assigned, which is what tells a consumer that an .arxml is a deliverable rather than
+# something to compile.
+#
+# REQUIRES A MATLAB TOOLCHAIN WITH AUTOSAR BLOCKSET (the project's Docker image ships
+# it; add it to a local install via mpm / the build-matlab-image scripts). Without it
+# the action fails Exit 1 with MATLAB's own message from slbuild:
+#
+#     Unable to generate code for model 'autosar_counter' because
+#     AUTOSAR Blockset is not installed or not licensed.
+#
+# NO ENTRY POINT, SO NO `.main_srcs` LABEL. Nothing in this closure defines `main()` —
+# an AUTOSAR software component is linked INTO an ECU application by the RTE. The macro
+# declares `:autosar_counter_code.srcs` and `:autosar_counter_code.hdrs` and no
+# `.main_srcs` at all: a role the closure has nothing for is omitted rather than
+# declared empty, since `simulink_codegen_files` refuses an empty `paths`. Ask for
+# `:autosar_counter_code.main_srcs` and Bazel says so, naming the label.
+# `//matlab/rules/tests:codegen_facts_tests` asserts the empty list.
+#
+# AND NO `cc_library`, BECAUSE THE COMPONENT CANNOT BE COMPILED FROM THE CLOSURE.
+# `autosar_counter.h:20-21` includes `Platform_Types.h` and `Rte_autosar_counter.h`,
+# and neither is in the closure. Adding a `cc_library` here yields:
+#
+#     autosar_counter.h(20): fatal error C1083: Cannot open include file:
+#         'Platform_Types.h': No such file or directory
+#
+# That is not a gap in the recording. Files under `<buildDir>/stub` and under
+# `matlabroot/toolbox/coder/autosar/rte` are the RTE STUBS MATLAB ships for its own
+# use, and packNGo excludes them from a package so it cannot ship a fake RTE to an
+# integrator who has a real one; `packngo_file_list.m` mirrors that exclusion.
+#
+# The RTE is the integration boundary. The real `Platform_Types.h`, `Compiler.h`,
+# `Std_Types.h` and the generated `Rte_autosar_counter.h` come from your AUTOSAR
+# authoring tool — generated in part FROM the `.arxml` this build produced. Hand the
+# two extraction targets to a `cc_library` of yours that also depends on your RTE:
+#
+#     bazel build //codegen/autosar:autosar_counter_code.hdrs
+#
+# WHAT IS AND IS NOT PROJECTED. The closure has 8 entries; only 4 are translation
+# units or headers:
+#
+#     role       group     file
+#     source     BuildDir  autosar_counter.c
+#     include    BuildDir  autosar_counter.h, _private.h, _types.h
+#     other      ARXML     autosar_counter_component.arxml
+#     other      ARXML     autosar_counter_datatype.arxml
+#     other      ARXML     autosar_counter_implementation.arxml
+#     other      ARXML     autosar_counter_interface.arxml
+#
+# The four `.arxml` are deliverables, not compiled, and no `codegen_*` helper returns
+# them, so nothing the macro declares holds them. Take them from the captured tree —
+# `bazel build //codegen/autosar:autosar_counter_code` leaves them in
+# `bazel-bin/codegen/autosar/autosar_counter_code/autosar_counter_autosar_rtw/` — or
+# write a `simulink_codegen_files` naming them, as `../modelref/BUILD.bazel` does.
+#
+# Like `../counter_with_main/`, this model needs no `_matlabroot/` files.
+# ============================================================================
+
+simulink_codegen(
+    name = "autosar_counter_code",
+    srcs = [],
+    facts = FACTS,
+    model = "autosar_counter.slx",
+)

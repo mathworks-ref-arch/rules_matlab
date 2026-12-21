@@ -1,0 +1,55 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+The scrape configuration. This block IS the whole requirement the autoscaler places on
+Prometheus: discover the pods in this namespace that opt in with `prometheus.io/scrape=true`,
+and take the port and path from their annotations. If you already run Prometheus, reproduce
+this there, set `prometheus.enabled: false`, and point `autoscaler.prometheusEndpoint` at it.
+*/}}
+{{- if .Values.prometheus.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  labels:
+    {{- include "farm.labels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+    global:
+      # The autoscaler's demand query averages over a window of these samples, so a much
+      # coarser interval blurs the burst the query is trying to see.
+      scrape_interval: {{ .Values.prometheus.scrapeInterval }}
+      scrape_timeout: 10s
+      evaluation_interval: {{ .Values.prometheus.scrapeInterval }}
+    scrape_configs:
+      - job_name: farm-pods
+        kubernetes_sd_configs:
+          - role: pod
+            # OWN NAMESPACE, not a name — nothing rewrites a namespace written into a
+            # ConfigMap string, so a literal here would leave Prometheus discovering nothing
+            # after an install into a differently-named namespace. The RBAC granted is a Role
+            # rather than a ClusterRole, so this pod can only list pods in its own namespace.
+            namespaces:
+              own_namespace: true
+        relabel_configs:
+          # Keep only pods that opt in with prometheus.io/scrape=true, and take the port and
+          # path from their annotations. Every component in this chart carries them.
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: "$1:$2"
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            target_label: app
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+{{- end }}

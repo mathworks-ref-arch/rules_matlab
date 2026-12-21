@@ -1,0 +1,96 @@
+# Copyright 2026 The MathWorks, Inc.
+
+common --enable_bzlmod
+
+build --incompatible_strict_action_env
+build:linux --spawn_strategy=sandboxed
+build:macos --spawn_strategy=sandboxed
+
+# Required on Windows: the simulink_test / simulink_modeladvisor_test wrappers resolve
+# their launcher, runner and model/.mldatx from runfiles via rlocation, and Windows
+# defaults to a MANIFEST with no materialized tree ("staged input not found"). A no-op
+# on Linux/macOS.
+build --enable_runfiles
+
+test --test_output=errors
+
+# ============================================================================
+# Remote execution — committed, because it is shared infrastructure
+# ============================================================================
+# Select it with `--config=remote`. Two values in it are per-SITE: the executor
+# endpoint and the two container images. Both are called out below.
+#
+# RUN IT FROM LINUX, WSL, OR CI — not from a native-Windows client, which fails two
+# unrelated ways: codegen targets die during analysis with "No matching toolchains
+# found for @@bazel_tools//tools/cpp:toolchain_type" at 0 processes, and tests die in
+# their wrapper with "/usr/bin/env: 'bash': No such file or directory". Neither error
+# names the client, and a build containing neither a codegen target nor a test does
+# succeed from Windows, so one green run is not clearance.
+# See docs/toolchains.md#remote-execution-is-driven-from-a-linux-client.
+#
+# MATLAB comes from the image declared on //:matlab_container_platform
+# (matlab_exec_platform(image = …) in platforms.bzl). Do NOT set MATLAB_LOCAL_DOCKER
+# alongside this — the worker runs the action inside the image, whereas local-docker
+# mode shells out to a local Docker daemon a remote worker does not have. The
+# combination is a hard error, because an unconditional `common --config=<a *_docker
+# config>` in your user.bazelrc would otherwise leave this build in local-docker mode
+# with nothing dispatched.
+#
+# YOU MUST SUPPLY BOTH IMAGES. platforms.bzl declares placeholder digests. Put your own
+# in a gitignored user.bazelrc rather than editing the platforms:
+#
+#     common --repo_env=MATLAB_CONTAINER_IMAGE=<registry>/<repo>@sha256:<digest>
+#     common --repo_env=GENERIC_CONTAINER_IMAGE=<registry>/<repo>@sha256:<digest>
+#
+# Which digest is right depends on your executor:
+#
+#   * A ROUTING executor treats `container-image` as a label for worker pools already
+#     running that image. It must match one your workers advertise, byte for byte — a
+#     digest that routes nowhere queues forever rather than failing.
+#   * A PULLING executor fetches the named image per action, so the digest must be
+#     resolvable from a registry the workers can reach.
+#
+# Either way a tag is rejected: digest-pinning keeps a cache entry unambiguous about
+# which image produced it, and substituting an image misses the cache rather than
+# serving output built elsewhere.
+#
+# TWO exec platforms, and THE ORDER IS LOAD-BEARING. MATLAB actions need MATLAB; C/C++
+# actions need a compiler, libc and headers. Bazel resolves an execution platform per
+# target, so `//codegen/counter:counter_code` and the `cc_*` targets that compile its
+# output each resolve their own.
+#
+# The generic platform comes FIRST because Bazel takes the first compatible platform and
+# a cc target is compatible with both. Reverse these two lines and every C/C++ action is
+# dispatched to the MATLAB image, surfacing as a missing `stdio.h` with nothing pointing
+# at platform order. The reverse mistake cannot happen: the MATLAB toolchain is gated on
+# a matlab_version constraint //:generic_container_platform does not carry.
+#
+# --host_platform is the generic one for the same reason.
+common:remote --extra_execution_platforms=//:generic_container_platform,//:matlab_container_platform
+common:remote --host_platform=//:generic_container_platform
+
+# LICENSING IS WORKER-SIDE ON A REMOTE EXECUTOR — deliberately nothing here. The token
+# comes from the executor's own secret store, injected into each action's environment
+# after the action has been hashed, so it never enters the build graph, an action key or
+# a cache entry. See docs/credentials.md — "What ships is safe".
+#
+#   *** WARNING: do NOT forward the token from the client on this config. ***
+#   Not `--test_env=MLM_LICENSE_TOKEN=<value>`, and not the name-only
+#   `--test_env=MLM_LICENSE_TOKEN` either — that spelling is not the reference it
+#   looks like. Bazel resolves the value client-side and writes it verbatim into the
+#   cached Command, so anyone who can read the cache can read your token. (Build
+#   actions are immune: simulink_codegen/matlab_build ignore --action_env outright.
+#   Test actions have no such protection.)
+#
+#   A client-supplied token also OVERRIDES the one the executor injects, so a stale
+#   value in one developer's shell fails tests on a correctly licensed worker.
+#
+#   Details: docs/credentials.md — "Never forward the token once a cache is involved".
+
+# The endpoint is site-specific. Point it at your own executor. Keep the fallback line
+# too: on a fallback a remote failure runs the action locally and the build goes green,
+# which reads as "remote execution works".
+# build:remote --remote_executor=grpc://<your-remote-executor>:8980
+# build:remote --remote_local_fallback=false
+
+try-import %workspace%/user.bazelrc

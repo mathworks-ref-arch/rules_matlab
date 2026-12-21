@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "model": "AHRS_Voter",
+  "release": "R2026a",
+  "selection": "config",
+  "config": "sampleChecks.json",
+  "tally": {
+    "passed": 3,
+    "warning": 1,
+    "skipped": 0,
+    "error": 0,
+    "total": 4
+  },
+  "checks": [
+    {
+      "system": "AHRS_Voter",
+      "id": "mathworks.jmaab.db_0042",
+      "status": "warning"
+    },
+    {
+      "system": "AHRS_Voter",
+      "id": "mathworks.jmaab.jc_0110",
+      "status": "passed"
+    },
+    {
+      "system": "AHRS_Voter",
+      "id": "mathworks.maab.jc_0011",
+      "status": "passed"
+    },
+    {
+      "system": "AHRS_Voter",
+      "id": "mathworks.maab.jc_0081",
+      "status": "passed"
+    }
+  ],
+  "observed_inputs": [
+    "codegen/ProcessAdvisor/02_Models/AHRS_Voter/specification/AHRS_Voter.slx",
+    "codegen/ProcessAdvisor/02_Models/AHRS_Voter/specification/data/DD_AHRS_Voter.sldd",
+    "codegen/ProcessAdvisor/02_Models/common/specification/data/csSingleInstance.sldd"
+  ]
+}

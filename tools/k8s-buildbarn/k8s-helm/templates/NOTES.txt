@@ -1,0 +1,116 @@
+{{- /* Copyright 2026 The MathWorks, Inc. */ -}}
+{{ .Chart.Name }} {{ .Chart.Version }} installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+WORKER POOLS
+{{- range $family, $spec := .Values.workers }}
+  {{ printf "%-8s" $family }} {{ $spec.replicas }} pod(s) x {{ $spec.slotsPerPod }} slot(s) = {{ mul (int $spec.replicas) (int $spec.slotsPerPod) }} concurrent action(s){{ if $spec.licensed }}, licensed{{ end }}
+           {{ include "farm.workerImage" (dict "root" $ "family" $family "spec" $spec) }}
+{{- end }}
+
+1. WAIT FOR THE FARM TO COME UP.
+
+     kubectl -n {{ .Release.Namespace }} rollout status deploy/bb-storage
+     kubectl -n {{ .Release.Namespace }} rollout status deploy/bb-scheduler
+     kubectl -n {{ .Release.Namespace }} rollout status deploy/bb-frontend
+{{- range $family, $spec := .Values.workers }}
+     kubectl -n {{ $.Release.Namespace }} rollout status deploy/{{ $family }}-worker
+{{- end }}
+
+   A worker pod that stays in Init is pulling your build image, which is large; give it time
+   before treating it as stuck.
+{{- range $family, $spec := .Values.workers }}
+{{- if $spec.licensed }}
+
+   THE {{ upper $family }} POOL NEEDS THE SECRET NAMED `{{ $.Values.licenseSecret }}` TO EXIST, with a
+   MLM_LICENSE_TOKEN key. Without it the pods crash-loop on a jsonnet error about an undefined
+   external variable.
+
+     umask 077
+     printf %s '<your-token>' > /tmp/MLM_LICENSE_TOKEN
+     kubectl -n {{ $.Release.Namespace }} create secret generic {{ $.Values.licenseSecret }} \
+       --from-file=/tmp/MLM_LICENSE_TOKEN
+     rm -f /tmp/MLM_LICENSE_TOKEN
+
+   Via a file, not --from-literal: that form leaves the token in your shell history and in the
+   process argument list. Via `printf %s`, not a redirect: a trailing newline is stored as part
+   of the token and every MATLAB action then fails as if the token were invalid.
+{{- end }}
+{{- end }}
+
+2. CONFIRM THE SCHEDULER SEES THE WORKERS. A platform mismatch otherwise looks like a build
+   that hangs rather than one that fails.
+
+     kubectl -n {{ .Release.Namespace }} port-forward deploy/bb-scheduler 7982:7982
+
+   Then open http://localhost:7982/ and confirm one queue per pool, each with workers attached
+   and none of them "drained". A queue with zero workers means the image string the workers
+   advertise does not match the one the scheduler predeclared — both are rendered from
+   `images`, so that means an edit to a rendered file rather than to values.yaml.
+
+3. POINT BAZEL AT THE FRONTEND. The Service is {{ .Values.frontend.service.type }}; forward it:
+
+     kubectl -n {{ .Release.Namespace }} port-forward svc/bb-frontend 8980:8980
+
+   Then add to each developer's gitignored user.bazelrc. These are the digests THIS release was
+   installed with, so they already match what the workers advertise:
+{{ range $family, $spec := .Values.workers }}
+{{- $image := include "farm.workerImage" (dict "root" $ "family" $family "spec" $spec) }}
+{{- if eq $family "matlab" }}
+     common --repo_env=MATLAB_CONTAINER_IMAGE={{ $image }}
+{{- else if eq $family "cc" }}
+     common --repo_env=GENERIC_CONTAINER_IMAGE={{ $image }}
+{{- end }}
+{{- end }}
+     build --remote_executor=grpc://localhost:8980
+     build --remote_local_fallback=false
+
+   `--config=remote` comes from examples/.bazelrc, which registers the execution platforms;
+   you do not declare your own. Keep the generic platform listed first there. Do not forward
+   MLM_LICENSE_TOKEN from the client in any form — licensing is entirely worker-side.
+
+   An image string no worker advertises queues forever instead of erroring.
+
+4. RUN A BUILD.
+
+     cd <repository>/examples
+     bazel clean
+     bazel build //:save_mat --config=remote      # one small action, MATLAB pool only
+     bazel test  //... --config=remote            # the whole suite, both pools
+
+   Start with //:save_mat. It is one small matlab_build with a declared output, so it proves
+   the whole path in seconds instead of minutes. Do not use a matlab_run target — those run
+   on the client and pass whether or not this farm works.
+
+   `bazel clean` first, or Bazel's local action cache answers before anything reaches the farm
+   and the build reports success having executed nothing here. Bazel's own summary is the
+   check — "N remote" must be nonzero:
+
+     INFO: N processes: N internal, N remote.
+
+   A result served from this farm's cache rather than executed on it is counted separately, as
+   "N remote cache hit", so it cannot inflate that number.
+
+{{ if .Values.autoscaler.enabled -}}
+5. THE AUTOSCALER runs every tick of `{{ .Values.autoscaler.schedule }}` and resizes each pool
+   between its own min and max. It reports success even when it does nothing, so check that it
+   is actually seeing demand rather than that it ran:
+
+     kubectl -n {{ .Release.Namespace }} logs -l app=bb-autoscaler --tail=50
+
+   "no samples found" for a node group means Prometheus has no series matching that pool's
+   platform, and that pool will sit at whatever size it is now.
+{{ if not .Values.prometheus.enabled -}}
+   THIS RELEASE HAS `prometheus.enabled: false`, so the autoscaler is reading
+   {{ .Values.autoscaler.prometheusEndpoint }} — which must already scrape the scheduler's
+   :9980. If it does not, scaling silently never happens.
+{{ end -}}
+{{ else -}}
+5. AUTOSCALING IS OFF. Each pool stays at the replica count in values.yaml. `helm upgrade` with
+   a new count is how you resize.
+{{ end }}
+TEARDOWN
+
+     helm uninstall {{ .Release.Name }} --namespace {{ .Release.Namespace }}
+
+   That leaves the namespace behind, along with the Secrets you created by hand
+   ({{ .Values.imagePullSecret }}, {{ .Values.licenseSecret }}); none of them is owned by this chart.

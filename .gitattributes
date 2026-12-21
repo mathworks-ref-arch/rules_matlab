@@ -1,0 +1,81 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# Keep line endings deterministic. Shell scripts and Starlark must be LF so they
+# run correctly on Linux workers and produce a reproducible release archive.
+# tools/release/build_release_archive.sh builds that archive with `git archive`,
+# which applies the rules in this file, so `eol=lf` is what keeps the archive the
+# same whether a release is cut from Linux or from a Windows checkout.
+* text=auto eol=lf
+
+# Bare `text` rather than `text=auto`: for these, LF is a correctness requirement
+# and not a preference, so they are declared text unconditionally instead of being
+# left to git's content heuristic.
+*.sh text eol=lf
+*.bzl text eol=lf
+*.bazel text eol=lf
+*.bazelrc text eol=lf
+*.md text eol=lf
+
+# --- Binary formats ------------------------------------------------------------
+# `* text=auto` above classifies by CONTENT, not by format: git calls a blob binary
+# only when it finds a NUL byte in the first 8000 bytes. That guess is right for
+# every binary file committed today, which is what makes the gap easy to miss. Where
+# it guesses wrong, git LF-normalizes the blob on check-in, drops the CR of any CRLF
+# pair inside the compressed payload, prints no warning, and commits a container
+# whose checksum no longer matches. Declaring the formats replaces the guess with a
+# fact.
+#
+# `binary` is a built-in macro for `-diff -merge -text`: never convert line endings,
+# do not try to diff a zip container, and do not attempt a line-based 3-way merge of
+# one either. Formats with no tracked file yet are listed too — the protection is
+# only worth anything if it is already in place when the first one lands. The list
+# mirrors the MathWorks-standard project .gitattributes in
+# examples/codegen/ProcessAdvisor/, without its `merge=` drivers; see the closing
+# note.
+*.fig binary
+*.mat binary
+*.mex* binary
+*.mlapp binary
+*.mldatx binary
+*.mlproj binary
+*.mltbx binary
+*.mlx binary
+*.p binary
+*.plprj binary
+*.sbproj binary
+*.sfx binary
+*.sldd binary
+*.slmx binary
+*.slreqx binary
+*.sltx binary
+*.slx binary
+*.slxc binary
+*.slxp binary
+
+# Non-MATLAB binaries, same reasoning.
+*.docx binary
+*.exe binary
+*.gz binary
+*.jpg binary
+*.pdf binary
+*.png binary
+*.xlsx binary
+*.zip binary
+
+# Left as text on purpose, having been checked rather than assumed: *.cgt is a
+# code-generation template whose body is emitted into generated C, where LF is what
+# we want, and *.mdl, *.prj, *.psprjx and *.svg are text formats (a .psprjx is JSON)
+# whose diffs are worth reading. `* text=auto eol=lf` is already correct for all of
+# them. The ProcessAdvisor subtree declares *.psprjx binary for itself, where the
+# MathWorks project convention applies.
+#
+# Also on purpose: no `merge=mlAutoMerge`, which
+# examples/codegen/ProcessAdvisor/.gitattributes does use. That driver is a native
+# library inside a MATLAB installation and has to be declared in each user's own git
+# config. Git does not error when an attribute names a driver it cannot find — it
+# falls back to the built-in 3-way text merge, which is the `-merge` the `binary`
+# macro on the same line was there to prevent, and splices conflict markers into the
+# container. Kept to pure text/binary classification, this file needs neither local
+# git config nor a MATLAB install to be correct. The ProcessAdvisor file keeps its
+# own `merge=` lines: that subtree is a MATLAB project, and a nested .gitattributes
+# overrides this one per attribute.

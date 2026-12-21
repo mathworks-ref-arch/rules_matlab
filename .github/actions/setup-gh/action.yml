@@ -1,0 +1,62 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# Install the GitHub CLI (`gh`) and expose it on PATH.
+#
+# Downloads the pinned `gh` release into $HOME and puts it on PATH, because the
+# release job shells out to `gh release create`.
+name: Set up GitHub CLI
+description: Download the pinned `gh` release and put it on PATH.
+
+inputs:
+  version:
+    description: gh CLI version to install, without the leading `v`.
+    required: false
+    default: "2.98.0"
+
+runs:
+  using: composite
+  steps:
+    # Cached so the download happens once per version, not per job run. A cache
+    # miss is a warning, not a failure.
+    - name: Cache gh CLI
+      uses: actions/cache@v4
+      with:
+        path: ~/.ci-tools/gh
+        key: gh-cli-${{ runner.os }}-${{ inputs.version }}
+
+    - name: Install gh CLI
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        GH_DIR="${HOME}/.ci-tools/gh/${{ inputs.version }}"
+        GH_BIN="${GH_DIR}/bin/gh"
+
+        if [ ! -x "${GH_BIN}" ]; then
+          echo "Installing gh CLI ${{ inputs.version }}..."
+          mkdir -p "${GH_DIR}"
+
+          # The tarball unpacks to gh_<version>_linux_amd64/bin/gh, so strip that
+          # leading component to land the binary at ${GH_DIR}/bin/gh.
+          tarball="gh_${{ inputs.version }}_linux_amd64.tar.gz"
+          url="https://github.com/cli/cli/releases/download/v${{ inputs.version }}/${tarball}"
+
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "${tmp}"' EXIT
+
+          if command -v curl >/dev/null 2>&1; then
+            curl -fsSL "${url}" -o "${tmp}/${tarball}"
+          else
+            wget -qO "${tmp}/${tarball}" "${url}"
+          fi
+
+          tar -xzf "${tmp}/${tarball}" -C "${GH_DIR}" --strip-components=1
+          chmod +x "${GH_BIN}"
+        fi
+
+        # Persist on PATH for every later step in the calling job.
+        echo "${GH_DIR}/bin" >> "${GITHUB_PATH}"
+
+    - name: Report gh version
+      shell: bash
+      run: gh --version

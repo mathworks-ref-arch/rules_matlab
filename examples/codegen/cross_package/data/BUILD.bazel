@@ -1,0 +1,7 @@
+# Copyright 2026 The MathWorks, Inc.
+
+# A data dictionary in a package of its own. `cross_top` reads its input, `crossInput`, from it.
+exports_files(
+    ["cross_data.sldd"],
+    visibility = ["//codegen/cross_package:__pkg__"],
+)

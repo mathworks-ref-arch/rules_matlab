@@ -1,0 +1,17 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# rules_matlab — repo Bazel settings.
+# Hermeticity is a hard requirement: no host PATH, no default shell env.
+
+common --enable_bzlmod
+
+# Hermetic-by-default. Sandboxing is the enforcement on the Linux CI path; it is
+# unavailable on Windows, so it is opt-in there via --config=linux.
+build --incompatible_strict_action_env
+build:linux --spawn_strategy=sandboxed
+build:macos --spawn_strategy=sandboxed
+
+# Test output: show what failed.
+test --test_output=errors
+
+try-import %workspace%/user.bazelrc

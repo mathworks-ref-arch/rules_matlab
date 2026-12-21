@@ -1,0 +1,22 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+# Per-OS launcher (POSIX). Used on the container/RBE and Linux local-docker paths.
+sh_binary(
+    name = "matlab_launcher",
+    srcs = ["matlab_launcher.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# The Windows counterpart, picked by `resolve_launcher` (//matlab/rules/internal:launcher.bzl)
+# on a native-Windows exec platform. A plain file, not an sh_binary: matlab_run sees the `.ps1`
+# extension, emits a `.cmd` that resolves this script from the runfiles manifest, and
+# invokes it through PowerShell, so it never has to be a Win32-executable target. It mirrors
+# ONLY the `docker run` branch of matlab_launcher.sh — a Windows host is never the Linux
+# in-image exec platform.
+filegroup(
+    name = "matlab_launcher_ps1",
+    srcs = ["matlab_launcher.ps1"],
+    visibility = ["//visibility:public"],
+)

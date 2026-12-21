@@ -1,0 +1,103 @@
+{{/*
+Copyright 2024-2026 The MathWorks, Inc.
+
+bb-frontend — the single gRPC endpoint Bazel talks to. This is the address that goes in
+`--remote_executor` and `--remote_cache`, and it is the only one that belongs there.
+
+It is the bb-storage binary running a FRONTEND config. Three jobs:
+  * implements the Capabilities API, which is what advertises the SHA256 digest function.
+    The scheduler does not, so pointing Bazel at the scheduler directly fails capabilities
+    negotiation.
+  * serves CAS, action cache and FSAC by proxying to bb-storage.
+  * forwards Execute requests to bb-scheduler's client port.
+
+  bazel -> bb-frontend:8980 -> { bb-storage:8981, bb-scheduler:8982 }
+*/}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bb-frontend
+  labels:
+    app: bb-frontend
+    {{- include "farm.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.frontend.replicas }}
+  # maxUnavailable 0: a rollout brings the new pod up before retiring an old one, so the
+  # endpoint Bazel is connected to never drops to zero. A frontend advertises no execution
+  # capacity, so an extra one for a few seconds is just an extra proxy.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector: { matchLabels: { app: bb-frontend } }
+  template:
+    metadata:
+      labels:
+        app: bb-frontend
+        {{- include "farm.labels" . | nindent 8 }}
+      annotations:
+        # bb-frontend parses its jsonnet once, at startup.
+        checksum/config: {{ include (print $.Template.BasePath "/frontend-config.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9980"
+        prometheus.io/path: /metrics
+    spec:
+      # PREFERRED, not required: on a single-node control-plane pool a
+      # `requiredDuringScheduling` spread would leave the second replica Pending forever, and
+      # the PDB below would then block eviction of the one pod that is running.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector: { matchLabels: { app: bb-frontend } }
+      containers:
+        - name: bb-frontend
+          image: {{ .Values.buildbarnImages.storage | quote }}
+          args: ['/config/frontend.jsonnet']
+          ports:
+            - { containerPort: 8980, name: grpc }
+          # A proxy: it streams CAS blobs through rather than holding them, so its footprint
+          # follows concurrent streams and the message-size limit, not build size.
+          resources:
+            {{- toYaml .Values.frontend.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /config }
+      volumes:
+        - { name: config, configMap: { name: bb-frontend-config } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bb-frontend
+  labels:
+    app: bb-frontend
+    {{- include "farm.labels" . | nindent 4 }}
+  {{- with .Values.frontend.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  # ClusterIP by default; reach it with `kubectl port-forward`. See `frontend.service` in
+  # values.yaml, and read the authorization section of the README before exposing this beyond
+  # your cluster — every authorizer in these configs is `allow: {}`.
+  type: {{ .Values.frontend.service.type }}
+  selector: { app: bb-frontend }
+  ports:
+    - { name: grpc, port: 8980, targetPort: 8980 }
+{{- if .Values.podDisruptionBudgets.enabled }}
+---
+# With `frontend.replicas` above 1, `minAvailable: 1` lets a drain or an upgrade evict one pod
+# at a time while the endpoint keeps serving. The bb-storage and bb-scheduler budgets have the
+# same shape over ONE replica and so refuse every eviction.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bb-frontend
+  labels:
+    rules-matlab/pdb: control-plane
+    {{- include "farm.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: bb-frontend } }
+{{- end }}

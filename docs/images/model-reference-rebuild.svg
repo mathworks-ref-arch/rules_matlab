@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 The MathWorks, Inc. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-30 -8 440 420" width="506" height="483" role="img" aria-labelledby="title desc">
+  <title id="title">What re-runs when one referenced model changes</title>
+  <desc id="desc">A top model references two sub-models, and both reference shared utilities. One sub-model is edited. That sub-model and the top model above it re-run; the other sub-model and the shared utilities are reused from cache.</desc>
+  <defs>
+    <style>text { font-family: "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }</style>
+        <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#123049" flood-opacity="0.18"/>
+    </filter>
+    <filter id="softStrong" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#0a3a55" flood-opacity="0.28"/>
+    </filter>
+    <linearGradient id="gAccent" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f2894c"/><stop offset="1" stop-color="#db5f22"/>
+    </linearGradient>
+    <linearGradient id="gAccentSoft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff1e8"/><stop offset="1" stop-color="#ffe1cd"/>
+    </linearGradient>
+    <symbol id="ic-network" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/>
+      <rect x="9" y="2" width="6" height="6" rx="1"/>
+      <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/>
+    </symbol>
+  </defs>
+  <rect x="-30" y="-8" width="440" height="420" rx="12" fill="#ffffff"/>
+
+          <use href="#ic-network" x="12" y="10" width="20" height="20" style="color:#9fb0bd"/>
+          <!-- edges (drawn first; circles cover the centers) -->
+          <line x1="190" y1="78" x2="92" y2="196" stroke="#c4d0da" stroke-width="3"/>
+          <line x1="190" y1="78" x2="288" y2="196" stroke="#e97132" stroke-width="3.5"/>
+          <line x1="92" y1="196" x2="190" y2="284" stroke="#c4d0da" stroke-width="3"/>
+          <line x1="288" y1="196" x2="190" y2="284" stroke="#c4d0da" stroke-width="3"/>
+          <!-- top model (rebuilt: downstream of change) -->
+          <g filter="url(#soft)"><circle cx="190" cy="78" r="42" fill="url(#gAccentSoft)" stroke="#e97132" stroke-width="3"/></g>
+          <text x="190" y="74" text-anchor="middle" font-size="13" font-weight="700" fill="#e97132">Top</text>
+          <text x="190" y="91" text-anchor="middle" font-size="11" fill="#c9631f">model</text>
+          <!-- left submodel (cached) -->
+          <g filter="url(#soft)"><circle cx="92" cy="196" r="42" fill="#fff" stroke="#c4d0da" stroke-width="2.5"/></g>
+          <text x="92" y="192" text-anchor="middle" font-size="11.5" fill="#5a6b7b">sub-model</text>
+          <text x="92" y="209" text-anchor="middle" font-size="10.5" fill="#8496a5">cached</text>
+          <!-- right submodel (changed) -->
+          <g filter="url(#softStrong)"><circle cx="288" cy="196" r="42" fill="url(#gAccent)"/></g>
+          <text x="288" y="191" text-anchor="middle" font-size="20" fill="#fff">✎</text>
+          <text x="288" y="212" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">changed</text>
+          <!-- shared utils (cached, diamond reuse) -->
+          <g filter="url(#soft)"><circle cx="190" cy="284" r="42" fill="#fff" stroke="#c4d0da" stroke-width="2.5"/></g>
+          <text x="190" y="280" text-anchor="middle" font-size="11.5" fill="#5a6b7b">shared</text>
+          <text x="190" y="297" text-anchor="middle" font-size="10.5" fill="#8496a5">utils · cached</text>
+  <circle cx="88" cy="356" r="7" fill="url(#gAccentSoft)" stroke="#e97132" stroke-width="2"/>
+  <text x="101" y="360" font-size="11.5" fill="#5a6b7b">re-runs</text>
+  <circle cx="196" cy="356" r="7" fill="#ffffff" stroke="#c4d0da" stroke-width="1.5"/>
+  <text x="209" y="360" font-size="11.5" fill="#5a6b7b">reused from cache</text>
+  <text x="190" y="392" text-anchor="middle" font-size="12" fill="#5a6b7b">Edit one sub-model: it and the top model re-run. Nothing else does.</text>
+</svg>

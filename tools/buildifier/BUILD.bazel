@@ -1,0 +1,31 @@
+# Copyright 2026 The MathWorks, Inc.
+
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+# The two entry points, reached through //:buildifier and //:buildifier.check.
+# `args` are prepended to anything the caller passes after `--`. See
+# buildifier.sh for why this repo does not use @buildifier_prebuilt's
+# `buildifier()` macro.
+sh_binary(
+    name = "fix",
+    srcs = ["buildifier.sh"],
+    args = [
+        "-mode=fix",
+        "-lint=warn",
+    ],
+    data = ["@buildifier_prebuilt//buildifier"],
+    visibility = ["//:__pkg__"],
+    deps = ["@bazel_tools//tools/bash/runfiles"],
+)
+
+sh_binary(
+    name = "check",
+    srcs = ["buildifier.sh"],
+    args = [
+        "-mode=check",
+        "-lint=warn",
+    ],
+    data = ["@buildifier_prebuilt//buildifier"],
+    visibility = ["//:__pkg__"],
+    deps = ["@bazel_tools//tools/bash/runfiles"],
+)

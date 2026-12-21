@@ -1,0 +1,66 @@
+# Copyright 2026 The MathWorks, Inc.
+#
+# Install bazelisk and expose it as `bazel` on PATH.
+#
+# Downloads the pinned bazelisk launcher, which then reads .bazelversion to fetch
+# Bazel itself, caches the launcher, and puts it on PATH as `bazel`. A local
+# composite action referenced by path, so no external action is required.
+#
+# Caching is an optimization: a cache miss is a warning, not a job failure, so the
+# worst outcome is a cold build.
+name: Set up Bazel
+description: Download the pinned bazelisk launcher and put it on PATH as `bazel`.
+
+inputs:
+  bazelisk-version:
+    description: bazelisk release tag to download (the launcher, not Bazel itself).
+    required: false
+    default: v1.25.0
+  cache-key:
+    description: >
+      Suffix distinguishing this job's Bazel disk cache from other jobs', so a
+      lint run and a build run do not evict each other's action cache.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # Cached so the download happens once per bazelisk version, not per job run.
+    - name: Cache bazelisk launcher
+      uses: actions/cache@v4
+      with:
+        path: ~/.ci-tools/bazelisk
+        key: bazelisk-${{ runner.os }}-${{ inputs.bazelisk-version }}
+
+    - name: Download bazelisk
+      shell: bash
+      run: |
+        BAZ_DIR="${HOME}/.ci-tools/bazelisk/${{ inputs.bazelisk-version }}"
+        BAZ_BIN="${BAZ_DIR}/bazel"
+        if [ ! -x "${BAZ_BIN}" ]; then
+          echo "Downloading bazelisk ${{ inputs.bazelisk-version }}..."
+          mkdir -p "${BAZ_DIR}"
+          url="https://github.com/bazelbuild/bazelisk/releases/download/${{ inputs.bazelisk-version }}/bazelisk-linux-amd64"
+          if command -v curl >/dev/null 2>&1; then
+            curl -fsSL "${url}" -o "${BAZ_BIN}"
+          else
+            wget -qO "${BAZ_BIN}" "${url}"
+          fi
+          chmod +x "${BAZ_BIN}"
+        fi
+        # Persist on PATH for every later step in the calling job.
+        echo "${BAZ_DIR}" >> "${GITHUB_PATH}"
+
+    # Bazel's own disk cache. These runners do not keep their disk between runs,
+    # so it is cached explicitly, keyed on the files that determine the dependency
+    # graph.
+    - name: Cache Bazel disk
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/bazel
+        key: bazel-${{ inputs.cache-key }}-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel') }}
+        restore-keys: bazel-${{ inputs.cache-key }}-${{ runner.os }}-
+
+    - name: Report Bazel version
+      shell: bash
+      run: bazel version
