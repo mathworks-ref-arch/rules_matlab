@@ -6,6 +6,9 @@
 #
 # ./.github/actions/setup-bazel and ./.github/actions/setup-gh install Bazel
 # and the `gh` CLI on the runner. No job needs MATLAB.
+#
+# Jobs run on GitHub-hosted `ubuntu-latest` on github.com, and on runners
+# labelled `Linux` on any other server.
 name: CI
 
 on:
@@ -34,7 +37,7 @@ jobs:
   # -------------------------------------------------------------------------
   lint:
     name: Buildifier
-    runs-on: Linux
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'Linux' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -54,7 +57,7 @@ jobs:
   # -------------------------------------------------------------------------
   build:
     name: Build ruleset
-    runs-on: Linux
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'Linux' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -77,7 +80,7 @@ jobs:
   # -------------------------------------------------------------------------
   release:
     name: Build release archive
-    runs-on: Linux
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'Linux' }}
     needs: [lint, build]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
