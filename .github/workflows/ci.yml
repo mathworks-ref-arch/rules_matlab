@@ -100,23 +100,12 @@ jobs:
           # build_release_archive.sh validates a bare X.Y.Z and rejects the `v`.
           VERSION="${GITHUB_REF_NAME#v}"
           tools/release/build_release_archive.sh "${VERSION}" dist
-          # Surface the integrity hash as a job output and in the artifact.
+          # Surface the integrity hash as a job output and in the log.
           INTEGRITY="$(cat dist/integrity.txt)"
-          echo "integrity=${INTEGRITY}" | tee dist/release.env
-          echo "integrity=${INTEGRITY}" >> "${GITHUB_OUTPUT}"
+          echo "integrity=${INTEGRITY}" | tee -a "${GITHUB_OUTPUT}"
 
-      # Pinned to v3: upload-artifact@v4+ and its @actions/artifact v2 backend
-      # are unsupported here, and the `-node20` variant replaces the EOL
-      # `using: node16` runtime that plain v3.2.1 declares.
-      - name: Upload archive as workflow artifact
-        uses: actions/upload-artifact@v3.2.1-node20
-        with:
-          name: rules_matlab-${{ github.ref_name }}
-          path: dist/
-          # Artifact retention is capped, so the release ASSET below is the
-          # durable copy.
-          retention-days: 90
-
+      # No workflow-artifact upload: the release assets below are the copy that
+      # lasts, and no single upload-artifact version runs on every server.
       - name: Set up GitHub CLI
         uses: ./.github/actions/setup-gh
 
@@ -138,7 +127,7 @@ jobs:
           GH_HOST="${GH_HOST#http://}"
           export GH_HOST="${GH_HOST%%/*}"
 
-          # Outside dist/, which is the artifact payload.
+          # Outside dist/, which holds only the release assets.
           notes="${RUNNER_TEMP}/release-notes.md"
 
           # $INTEGRITY is interpolated by the SHELL, via the env: block above,
